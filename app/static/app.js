@@ -35,10 +35,16 @@ const capturePanePosition = () => {
   const section = sectionId ? document.getElementById(sectionId) : null;
   const paneRect = libraryPane?.getBoundingClientRect();
   const sectionOffset = section && paneRect ? section.getBoundingClientRect().top - paneRect.top : 0;
-  const anchor = paneRect && [...libraryPane.querySelectorAll('.asset-card[data-video-id]')].find(card => {
+  const visible = card => {
+    if (!card || !paneRect) return false;
     const bounds = card.getBoundingClientRect();
     return bounds.bottom > paneRect.top && bounds.top < paneRect.bottom;
-  });
+  };
+  // The gallery already tracks its visible row; reuse it when saving position.
+  const currentCard = timelineRoot?.hasAttribute("data-timeline-gallery")
+    ? section?.querySelector('.asset-card[data-video-id]') : null;
+  const anchor = visible(currentCard) ? currentCard : paneRect &&
+    [...libraryPane.querySelectorAll('.asset-card[data-video-id]')].find(visible);
   return {
     scrollTop: libraryPane?.scrollTop || 0,
     sectionId,

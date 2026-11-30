@@ -86,20 +86,20 @@
             <button class="playback-settings-toggle" type="button" data-playback-toggle aria-expanded="false" aria-controls="playback-settings"><span>{{ icon('settings') }}播放调节</span><span class="settings-chevron" aria-hidden="true"></span></button>
           </div>
           <div class="player-transport">
-            <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="-10" aria-label="后退10秒" title="后退10秒">{{ icon('rewind') }}</button>
+            <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="-{{ settings.backward_seek_seconds }}" aria-label="后退{{ settings.backward_seek_seconds }}秒" title="后退{{ settings.backward_seek_seconds }}秒">{{ icon('rewind', settings.backward_seek_seconds) }}</button>
             <button class="flat-control-button flat-control-button--icon player-play-button" type="button" data-flat-play aria-label="播放" title="播放"><span class="flat-play-glyph" aria-hidden="true"></span></button>
-            <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="10" aria-label="前进10秒" title="前进10秒">{{ icon('forward') }}</button>
+            <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="{{ settings.forward_seek_seconds }}" aria-label="前进{{ settings.forward_seek_seconds }}秒" title="前进{{ settings.forward_seek_seconds }}秒">{{ icon('forward', settings.forward_seek_seconds) }}</button>
           </div>
           <div class="flat-volume-group">
             <button class="flat-control-button flat-control-button--icon" type="button" data-mute-toggle aria-label="静音" title="静音" aria-pressed="false">{{ icon('volume') }}</button>
             <span class="volume-ramp" data-volume-ramp><input class="flat-volume-slider" type="range" min="0" max="150" value="{{ settings.default_volume_percent }}" aria-label="音量" aria-description="音量范围 0 至 150%，超过 100% 增强音量" data-volume-control></span>
             <output class="volume-value" data-volume-value>{{ settings.default_volume_percent }}%</output>
           </div>
-          <button class="flat-control-button flat-control-button--icon" type="button" data-fullscreen-toggle aria-label="全屏" title="全屏">{{ icon('fullscreen') }}</button>
+          <button class="flat-control-button flat-control-button--icon" type="button" data-fullscreen-toggle aria-label="全屏" aria-pressed="false" title="全屏">{{ icon('fullscreen') }}</button>
         </div>
       </div>
       <details class="playback-settings player-disclosure" id="playback-settings" data-playback-settings>
-        <summary hidden aria-hidden="true">倍速与曝光</summary>
+        <summary hidden aria-hidden="true">播放调节</summary>
         <div class="playback-settings-panel player-disclosure-panel">
           <label class="control-row speed-strip" aria-label="播放倍速">
             <span class="control-label">倍速</span>
@@ -121,13 +121,17 @@
             <span class="control-field"><input type="range" min="50" max="150" value="100" data-exposure-control></span>
             <span class="control-value" data-exposure-value>100%</span>
           </label>
+          <label class="playback-loop-control">
+            <input type="checkbox" role="switch" data-loop-toggle checked>
+            <span>循环播放</span>
+          </label>
         </div>
       </details>
-      {% if video.type == "panorama" %}<p class="player-gesture-hint">拖动画面调整视角 · 双指缩放 · 双击全屏</p>{% endif %}
+      {% if video.type == "panorama" %}<p class="player-gesture-hint">拖动画面调整视角 · 双指捏合缩放 · 双指同向左右滑动快进快退</p>{% endif %}
     </div>
   </section>
 {% endblock %}
 {% block scripts %}
   <script type="application/x-vbr-script" data-page-script src="/static/vendor/hls.min.js"></script>
-  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.11&amp;revision=8"></script>
+  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.11&amp;revision=21"></script>
 {% endblock %}

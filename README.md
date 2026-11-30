@@ -2,7 +2,7 @@
 
 VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线、文件夹、日历、收藏、平面与全景播放。视频列表从 SQLite 读取，封面使用 WebP 缓存，浏览首页和视频库时不遍历原视频目录。
 
-当前源码版本：**2.7.16**，本地构建尚未发布 GitHub Release；历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。
+当前源码版本：**2.7.17**，本次更新以源码提供，尚未发布 GitHub Release 或预构建镜像；历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。本轮变更与验证见 [2.7.17 更新记录](docs/release-2.7.17.md)。
 
 ## 页面展示
 
@@ -54,12 +54,14 @@ VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线�
 
 ## 快速安装
 
-### 1. 下载并加载镜像
+### 1. 构建当前镜像
 
-使用本地构建的 `videorecback-2.7.16-amd64.tar`；历史版本可从 [v2.7.12 Release](https://github.com/JDui/VideoRecBack-Docker/releases/tag/v2.7.12) 下载。该镜像适用于 **linux/amd64**，ARM NAS 请按下方说明从源码构建对应架构的镜像。
+当前版本从源码构建。历史预构建镜像可从 [v2.7.12 Release](https://github.com/JDui/VideoRecBack-Docker/releases/tag/v2.7.12) 下载，不能代替本轮源码更新。
 
 ```bash
-docker load -i videorecback-2.7.16-amd64.tar
+git clone https://github.com/JDui/VideoRecBack-Docker.git
+cd VideoRecBack-Docker
+docker build -t videorecback:2.7.17 .
 ```
 
 ### 2. 创建 Docker Compose 配置
@@ -69,7 +71,7 @@ docker load -i videorecback-2.7.16-amd64.tar
 ```yaml
 services:
   videorecback:
-    image: videorecback:2.7.16
+    image: videorecback:2.7.17
     container_name: videorecback
     ports:
       - "8080:8080"
@@ -94,11 +96,11 @@ docker compose up -d
 git clone https://github.com/JDui/VideoRecBack-Docker.git
 cd VideoRecBack-Docker
 # 使用 main 分支的当前源码
-docker build -t videorecback:2.7.16 .
+docker build -t videorecback:2.7.17 .
 docker compose up -d
 ```
 
-先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构；需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.16 .`。
+先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构；需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.17 .`。
 
 ## 升级与数据目录
 
@@ -115,6 +117,15 @@ docker compose up -d
 ## 日期与时区
 
 归档日期来自文件修改时间，不代表拍摄时间。首页回忆、时间线、日历和日期筛选使用统一时区，默认 `Asia/Shanghai`。容器可通过 `TZ` 配置；应用也支持 `APP_TIMEZONE`，其优先级高于 `TZ`。使用有效的 IANA 时区名，例如 `Asia/Shanghai` 或 `America/New_York`。切换时区后，零点附近素材可能显示在相邻日期，无需重新扫描。
+
+## 2.7.17 更新
+
+- 同步 VideoSexBack 的播放器改进：左右跳转独立设置为 1–120 秒，Ctrl 使用对应方向步长的 2.5 倍，Shift 使用 1/3；空格短按播放/暂停，长按临时 2.5 倍速，松开、失焦或页面隐藏后恢复原倍速。
+- 支持触屏滑动跳转、长按临时倍速、全景双指同向滑动跳转；分栏与独立播放器遵循同一快捷键规则。循环开关保存在当前浏览器，原画与 HLS 均支持循环。
+- 全屏保留自定义控制条；不支持原生全屏时使用视口全屏。首次播放前的进度定位及切换画质后的倍速保持同步改进。
+- 时间线滚动使用二分定位，减少日期和年份的重复更新；尺寸变化复用已初始化卡片，保存位置优先复用当前可见行，保留双向加载与旧竖屏拼图比例。
+- 滚动封面按每张卡片独立错开 ±8% 周期，逐帧切换复用已测量尺寸。首格采样避开零秒，修复单帧短片的黑格；设置中保留分辨率、周期预览和各项封面维护功能。
+- 首页、日历、收藏、参与随机/回忆规则与只读媒体边界保持原样；沿用现有 HDR、AMD VAAPI、全景投影与封面缓存兼容路径。已有封面无需自动重建，新采样规则在生成或主动刷新封面时生效。
 
 ## 2.7.16 更新
 

@@ -36,6 +36,9 @@
   let hasPrevious = false;
   let previousPromise = null;
   let windowStartId = "";
+  let displayedDate;
+  let displayedYear;
+  const initializedCards = new WeakSet();
 
   const { valueFor, dateFor } = densityAxis;
   const densityColor = heat => `hsl(${280 * (1 - heat)} 46% 62%)`;
@@ -97,18 +100,28 @@
   const updatePosition = () => {
     if (!cards.length || !rows.length) return;
     const cutoff = libraryPane.getBoundingClientRect().top + 8;
-    const row = rows.find(row => row[0].getBoundingClientRect().bottom > cutoff) || rows.at(-1);
-    const card = row[0];
+    let first = 0;
+    let last = rows.length - 1;
+    while (first < last) {
+      const middle = (first + last) >>> 1;
+      if (rows[middle][0].getBoundingClientRect().bottom > cutoff) last = middle;
+      else first = middle + 1;
+    }
+    const card = rows[first][0];
     const date = card.dataset.galleryDate;
+    if (timelineRoot.dataset.currentPage !== card.id) timelineRoot.dataset.currentPage = card.id;
+    if (date === displayedDate && date === currentDate) return;
+    displayedDate = date;
     const year = Number(date.slice(0, 4));
     position.textContent = date;
     if (document.activeElement !== datePicker) datePicker.value = date;
     datePicker.title = date;
-    timelineRoot.dataset.currentPage = card.id;
     if (!dragging) {
       setCurrentValue(date);
       if (!hoveredDate && document.activeElement === scrubber && scrubber.matches(":focus-visible")) showDate(date);
     }
+    if (year === displayedYear) return;
+    displayedYear = year;
     for (const mark of yearMarks) {
       const active = mark.dataset.targetAnchor?.includes("timeline-" + year);
       mark.classList.toggle("is-current", Boolean(active));
@@ -121,8 +134,12 @@
     let previousYear = "";
     for (const card of cards) {
       const year = card.dataset.galleryDate.slice(0, 4);
-      card.querySelector("[data-gallery-year]").hidden = !previousYear || year === previousYear;
+      const badge = card.querySelector("[data-gallery-year]");
+      const sameYear = !previousYear || year === previousYear;
+      if (badge.hidden !== sameYear) badge.hidden = sameYear;
       previousYear = year;
+      if (initializedCards.has(card)) continue;
+      initializedCards.add(card);
       const button = card.querySelector("[data-gallery-favorite]");
       const link = card.querySelector(".asset-card");
       if (confirmedFavorites.has(link.dataset.videoId)) {
@@ -137,7 +154,6 @@
     refreshFavoriteTicks();
   };
   const layout = () => {
-    bindCards();
     const width = timelineStack.getBoundingClientRect().width;
     if (!width) return;
     const gap = parseFloat(getComputedStyle(timelineStack).gap) || 10;
@@ -145,6 +161,7 @@
     rows = [];
     let row = [];
     let sum = 0;
+    const ratios = new Map();
     const ratio = card => {
       const image = card.querySelector('.asset-thumb img.portrait-thumbnail');
       const estimate = Number(card.dataset.galleryRatio) || 16 / 9;
@@ -158,7 +175,7 @@
       if (!row.length) return;
       const height = full ? (width - gap * (row.length - 1)) / sum : Math.min(target, (width - gap * (row.length - 1)) / sum);
       row.forEach(card => {
-        card.style.width = Math.max(1, height * ratio(card) - 0.02) + "px";
+        card.style.width = Math.max(1, height * ratios.get(card) - 0.02) + "px";
         card.style.height = height + "px";
         card.style.aspectRatio = "auto";
       });
@@ -168,11 +185,13 @@
     };
     cards.forEach(card => {
       if (card.id === windowStartId) commit(false);
-      const nextSum = sum + ratio(card);
+      const cardRatio = ratio(card);
+      ratios.set(card, cardRatio);
+      const nextSum = sum + cardRatio;
       if (row.length && nextSum * target + gap * row.length > width &&
           Math.abs(sum * target + gap * (row.length - 1) - width) < Math.abs(nextSum * target + gap * row.length - width)) commit(true);
       row.push(card);
-      sum += ratio(card);
+      sum += cardRatio;
       if (sum * target + gap * (row.length - 1) >= width) commit(true);
     });
     commit(false);
@@ -252,6 +271,7 @@
         }
         prefix.prepend(...added);
         registerRevealTargets(prefix);
+        bindCards();
         layout();
         if (preservePosition) libraryPane.scrollTop += anchor.getBoundingClientRect().top - anchorTop;
         updatePosition();
@@ -298,14 +318,15 @@
         timelineRoot.dataset.nextId = data.next_cursor ? String(data.next_cursor.id) : "";
         timelineLoadSentinel.hidden = !data.has_more;
         registerRevealTargets(timelineStack);
+        bindCards();
         layout();
         await loadPrevious(false, true);
         if (currentRequest !== requestId) return;
         card = targetCard() || cards[0];
       }
       scrollToCard(card);
-      if (hash) history[replace ? "replaceState" : "pushState"](null, "", hash);
-      else history.replaceState(null, "", currentPageKey());
+      if (hash) history[replace ? "replaceState" : "pushState"](history.state, "", hash);
+      else history.replaceState(history.state, "", currentPageKey());
       feedback.textContent = "";
     } catch (error) {
       if (error.name !== "AbortError" && currentRequest === requestId) feedback.textContent = "定位失败，请重试";
@@ -442,7 +463,7 @@
   }
   previewSize?.addEventListener("input", scheduleLayout);
   window.addEventListener("videorecback:timeline-layout", scheduleLayout);
-  window.addEventListener("videorecback:timeline-batch", scheduleLayout);
+  window.addEventListener("videorecback:timeline-batch", () => { bindCards(); scheduleLayout(); });
   window.addEventListener("videorecback:timeline-favorite", event => {
     const { videoId, date, favorite } = event.detail;
     confirmedFavorites.set(videoId, favorite);
@@ -481,6 +502,7 @@
       if (date) jump(date, hash, true);
     }
   });
+  bindCards();
   layout();
   window.VideoRecBackLoading?.hold();
   (async () => {

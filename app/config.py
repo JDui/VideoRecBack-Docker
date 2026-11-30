@@ -20,6 +20,8 @@ class Settings:
     video_root: str = "/media"
     scan_interval_hours: int = 150
     default_volume_percent: int = 20
+    backward_seek_seconds: int = 10
+    forward_seek_seconds: int = 10
     default_flat_quality: str = "original"
     default_panorama_quality: str = "original"
     thumbnail_resolution: int = 576
@@ -71,6 +73,8 @@ def load_settings(config_dir: Path) -> Settings:
         video_root=str(raw.get("video_root") or "/media"),
         scan_interval_hours=int(interval_hours),
         default_volume_percent=clamp_percent(raw.get("default_volume_percent", 20)),
+        backward_seek_seconds=normalize_seek_seconds(raw.get("backward_seek_seconds", 10)),
+        forward_seek_seconds=normalize_seek_seconds(raw.get("forward_seek_seconds", 10)),
         default_flat_quality=normalize_quality(raw.get("default_flat_quality", legacy_quality)),
         default_panorama_quality=normalize_quality(raw.get("default_panorama_quality", legacy_quality)),
         thumbnail_resolution=normalize_thumbnail_resolution(raw.get("thumbnail_resolution", 576)),
@@ -102,6 +106,8 @@ def save_settings(config_dir: Path, settings: Settings) -> None:
     payload["video_extensions"] = normalize_extensions(payload["video_extensions"])
     payload["ignore_name_patterns"] = normalize_ignore_patterns(payload.get("ignore_name_patterns"))
     payload["default_volume_percent"] = clamp_percent(payload.get("default_volume_percent", 20))
+    payload["backward_seek_seconds"] = normalize_seek_seconds(payload.get("backward_seek_seconds", 10))
+    payload["forward_seek_seconds"] = normalize_seek_seconds(payload.get("forward_seek_seconds", 10))
     legacy_quality = normalize_quality(payload.get("default_quality"))
     payload.pop("default_quality", None)
     payload["default_flat_quality"] = normalize_quality(payload.get("default_flat_quality", legacy_quality))
@@ -133,6 +139,14 @@ def clamp_percent(value: Any) -> int:
     except (TypeError, ValueError):
         number = 20
     return max(0, min(100, number))
+
+
+def normalize_seek_seconds(value: Any) -> int:
+    try:
+        number = int(value)
+    except (TypeError, ValueError, OverflowError):
+        number = 10
+    return max(1, min(120, number))
 
 
 def clamp_days(value: Any) -> int:

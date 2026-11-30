@@ -48,6 +48,8 @@
           <header><h2 id="playback-heading">播放偏好</h2></header>
           <div class="preference-fields">
             <label class="preference-field">默认音量<span class="preference-input-unit"><input name="default_volume_percent" type="number" min="0" max="100" value="{{ settings.default_volume_percent }}" required><span>%</span></span><small>范围为 0–100，下次播放时生效。</small></label>
+            <label class="preference-field">后退跳转秒数<span class="preference-input-unit"><input name="backward_seek_seconds" type="number" min="1" max="120" step="1" value="{{ settings.backward_seek_seconds }}" required><span>秒</span></span><small>范围 1–120 秒。左方向键使用此步长，Shift + ← 使用 1/3，Ctrl + ← 使用 2.5 倍。</small></label>
+            <label class="preference-field">前进跳转秒数<span class="preference-input-unit"><input name="forward_seek_seconds" type="number" min="1" max="120" step="1" value="{{ settings.forward_seek_seconds }}" required><span>秒</span></span><small>范围 1–120 秒。右方向键使用此步长，Shift + → 使用 1/3，Ctrl + → 使用 2.5 倍。</small></label>
             {{ quality('default_flat_quality', '平面视频画质', settings.default_flat_quality) }}
             {{ quality('default_panorama_quality', '全景视频画质', settings.default_panorama_quality) }}
             <fieldset class="preference-display"><legend>视频信息展示</legend><div>
@@ -67,7 +69,7 @@
                 <label class="preference-field" for="scrolling-cover-speed">一轮总时长</label>
                 <div class="cover-motion-speed"><span>快</span><input id="scrolling-cover-speed" name="scrolling_cover_cycle_ms" type="range" min="1200" max="20000" step="100" value="{{ settings.scrolling_cover_cycle_ms }}" aria-describedby="cover-motion-speed-value" data-scrolling-cover-speed><span>慢</span></div>
                 <output id="cover-motion-speed-value" for="scrolling-cover-speed" data-scrolling-cover-speed-value>每轮 {{ '%.1f'|format(settings.scrolling_cover_cycle_ms / 1000) }} 秒</output>
-                <p class="preference-hint">16 帧序列与主封面回退均在这一时长内播完一轮。调整后立即预览，保存后应用到首页和视频库。</p>
+                <p class="preference-hint">各个封面会在该时长基础上独立错开 ±8%，避免同时切帧。调整后立即预览，保存后应用到首页和视频库。</p>
               </div>
               <figure class="cover-motion-preview">
                 {% set columns, rows = flat_thumbnail_layout(cover_preview.width, cover_preview.height) if cover_preview else (2, 2) %}

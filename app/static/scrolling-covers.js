@@ -34,19 +34,23 @@
     clearTimeout(cover.timer);
     cover.timer = 0;
   };
-  const draw = cover => {
-    const width = cover.wrapper.clientWidth;
-    const height = cover.wrapper.clientHeight;
-    const tileWidth = cover.sprite.naturalWidth / cover.columns;
-    const tileHeight = cover.sprite.naturalHeight / cover.rows;
-    if (!width || !height || !tileWidth || !tileHeight) return false;
-    const scale = Math.min(width / tileWidth, height / tileHeight);
-    const frameWidth = tileWidth * scale;
-    const frameHeight = tileHeight * scale;
+  const draw = (cover, measure = false) => {
     const style = cover.frame.style;
-    style.width = `${frameWidth}px`;
-    style.height = `${frameHeight}px`;
-    style.backgroundSize = `${frameWidth * cover.columns}px ${frameHeight * cover.rows}px`;
+    if (measure) {
+      const width = cover.wrapper.clientWidth;
+      const height = cover.wrapper.clientHeight;
+      const tileWidth = cover.sprite.naturalWidth / cover.columns;
+      const tileHeight = cover.sprite.naturalHeight / cover.rows;
+      if (!width || !height || !tileWidth || !tileHeight) return false;
+      const scale = Math.min(width / tileWidth, height / tileHeight);
+      cover.frameWidth = tileWidth * scale;
+      cover.frameHeight = tileHeight * scale;
+      style.width = `${cover.frameWidth}px`;
+      style.height = `${cover.frameHeight}px`;
+      style.backgroundSize = `${cover.frameWidth * cover.columns}px ${cover.frameHeight * cover.rows}px`;
+    }
+    const { frameWidth, frameHeight } = cover;
+    if (!frameWidth || !frameHeight) return false;
     style.backgroundPosition = `${-(cover.index % cover.columns) * frameWidth}px ${-Math.floor(cover.index / cover.columns) * frameHeight}px`;
     return true;
   };
@@ -58,7 +62,7 @@
       cover.nextFrameAt = 0;
       return;
     }
-    const frameMs = cover.cycleMs / (cover.columns * cover.rows);
+    const frameMs = cover.cycleMs * cover.cycleFactor / (cover.columns * cover.rows);
     const now = performance.now();
     if (!cover.nextFrameAt) cover.nextFrameAt = now + frameMs;
     cover.timer = setTimeout(() => {
@@ -115,7 +119,7 @@
       cover.wrapper.insertBefore(cover.layer, cover.image);
     }
     cover.frame.style.backgroundImage = `url(${JSON.stringify(cover.sprite.currentSrc || cover.sprite.src)})`;
-    if (draw(cover)) cover.wrapper.classList.add('is-scrolling-cover');
+    if (draw(cover, true)) cover.wrapper.classList.add('is-scrolling-cover');
     schedule(cover);
   };
   const visibilityObserver = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
@@ -151,6 +155,7 @@
     if (!image) return;
     const cover = {
       wrapper, image, sprite: image, enabled, cycleMs, columns: 2, rows: 2,
+      cycleFactor: 0.92 + Math.random() * 0.16,
       index: 0, timer: 0, nextFrameAt: 0, loaded: false, visible: !visibilityObserver,
       sequence: null, sequenceLoaded: false,
     };

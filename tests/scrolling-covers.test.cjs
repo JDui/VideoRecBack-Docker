@@ -5,7 +5,7 @@ const { resolve } = require('node:path');
 const vm = require('node:vm');
 const source = readFileSync(resolve(__dirname, '../app/static/scrolling-covers.js'), 'utf8');
 
-function fixture({ columns = 2, rows = 2, width = 1024, height = 576, sourceRatio, enabled = true, currentLayout = false, sequenceSrc } = {}) {
+function fixture({ columns = 2, rows = 2, width = 1024, height = 576, sourceRatio, enabled = true, currentLayout = false, sequenceSrc, random = 0.5 } = {}) {
   const timers = new Map();
   const windowEvents = {};
   const documentEvents = {};
@@ -42,6 +42,7 @@ function fixture({ columns = 2, rows = 2, width = 1024, height = 576, sourceRati
   const window = { addEventListener: (type, callback) => { windowEvents[type] = callback; } };
   vm.runInNewContext(source, {
     document, window,
+    Math: Object.create(Math, { random: { value: () => random } }),
     performance: { now: () => now },
     Image: class {
       constructor() { sequences.push(this); }
@@ -218,4 +219,31 @@ test('removed covers ignore sequence completion and do not restart animation', (
   assert.equal(player.classes.has('is-scrolling-cover'), false);
   assert.equal(player.timers.size, 0);
   assert.equal(sequence.onload, null);
+});
+
+test('each cover keeps its own bounded cycle offset across preview changes and visibility pauses', () => {
+  const fast = fixture({ random: 0 });
+  const slow = fixture({ random: 1 });
+  for (const [player, factor] of [[fast, 0.92], [slow, 1.08]]) {
+    player.visible(true);
+    assert.equal([...player.timers.values()][0].delay, 1500 * factor);
+    player.hide(true);
+    player.hide(false);
+    assert.equal([...player.timers.values()][0].delay, 1500 * factor);
+    player.window.VideoRecBackScrollingCovers.setPreview(player.wrapper, { enabled: true, cycleMs: 9600 });
+    assert.equal([...player.timers.values()][0].delay, 2400 * factor);
+  }
+});
+
+test('advancing frames reuses measured geometry instead of forcing layout on every timer', () => {
+  const player = fixture();
+  player.visible(true);
+  let measurements = 0;
+  Object.defineProperties(player.wrapper, {
+    clientWidth: { get() { measurements++; return 320; } },
+    clientHeight: { get() { measurements++; return 180; } },
+  });
+  for (let index = 0; index < 8; index++) player.tick();
+  assert.equal(measurements, 0);
+  assert.equal(player.frame().style.backgroundPosition, '0px 0px');
 });

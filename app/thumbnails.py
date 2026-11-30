@@ -382,27 +382,38 @@ def sample_scrolling_sheet(
     frame_count = SCROLLING_THUMBNAIL_FRAMES
     scale = f"scale={tile_width}:{tile_height},setsar=1"
     options = ["-frames:v", "1", *output_options]
+    step = duration / frame_count if duration else 1.0
+    first_at = step / 2
     try:
         if duration is not None and duration > 60:
             # Each seek opens its own decoder, so limit simultaneous long sheets.
             try:
                 with LONG_SEQUENCE_SLOTS:
                     return generate_seek_sheet(
-                        base, video_path, [duration * index / frame_count for index in range(frame_count)],
+                        base, video_path, [first_at, *(step * index for index in range(1, frame_count))],
                         SCROLLING_THUMBNAIL_COLUMNS, tile_width, tile_height, scale, options,
                     )
             except VideoToolError:
                 # Sparse clips may have no decodable frame at a seek point.
                 pass
 
-        # Decode short clips in one pass. Padding handles clips with very few frames.
-        rate = frame_count / duration if duration else 1.0
+        # Decode once. Replace only the first cell and retain the existing
+        # sampling for the remaining fifteen, even when the source needs padding.
+        rate = 1 / step
         video_filter = (
-            f"setpts=PTS-STARTPTS,fps={rate:.12g}:round=down:eof_action=pass,{scale},"
+            "[0:v:0]setpts=PTS-STARTPTS,split=2[lead][regular];"
+            f"[lead]fps={rate * 2:.12g}:round=near:eof_action=pass,{scale},"
+            "tpad=stop_mode=clone:stop=2,trim=start_frame=1:end_frame=2,setpts=PTS-STARTPTS[first];"
+            f"[regular]fps={rate:.12g}:round=near:eof_action=pass,{scale},"
             f"tpad=stop_mode=clone:stop={frame_count},"
-            f"tile={SCROLLING_THUMBNAIL_COLUMNS}x{SCROLLING_THUMBNAIL_ROWS}:nb_frames={frame_count}"
+            f"trim=start_frame=1:end_frame={frame_count},setpts=PTS-STARTPTS[rest];"
+            f"[first][rest]concat=n=2:v=1:a=0,"
+            f"tile={SCROLLING_THUMBNAIL_COLUMNS}x{SCROLLING_THUMBNAIL_ROWS}:nb_frames={frame_count}[sheet]"
         )
-        return run_ffmpeg([*base, "-i", str(video_path), "-map", "0:v:0", "-vf", video_filter, *options])
+        return run_ffmpeg([
+            *base, "-filter_complex_threads", FFMPEG_THUMBNAIL_THREADS,
+            "-i", str(video_path), "-filter_complex", video_filter, "-map", "[sheet]", *options,
+        ])
     except subprocess.TimeoutExpired as exc:
         raise VideoToolError("Timed out generating scrolling thumbnail") from exc
 

@@ -4,6 +4,12 @@ const video = document.getElementById("videoPlayer");
 const audio = video ? createPlayerAudio(video) : null;
 const shell = document.querySelector(".player-shell");
 const stage = document.querySelector(".player-stage");
+const loopToggle = document.querySelector('[data-loop-toggle]');
+const loopPreferenceKey = 'videorecback-loop-playback';
+const longPressMs = 450;
+const heldPlaybackRate = 2.5;
+const speedHolds = new Set();
+const playerControlSelector = 'button, input, select, textarea, label, a, summary, details, [data-player-center-action]';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 let volumeControl = null;
 let volumeValue = null;
@@ -27,6 +33,14 @@ let startupFrame = null;
 let startupGeneration = 0;
 let startupPending = false;
 let requestCurrentPlayback = () => {};
+
+const syncPlaybackRate = () => {
+  video.playbackRate = speedHolds.size ? heldPlaybackRate : video.defaultPlaybackRate;
+};
+
+const syncLoopPlayback = () => {
+  video.loop = Boolean(loopToggle?.checked) && (video.dataset.currentQuality || 'original') === 'original';
+};
 
 const clearPlaybackStartup = () => {
   startupGeneration += 1;
@@ -133,18 +147,58 @@ const showPlayerFeedback = (message) => {
   feedbackTimer = window.setTimeout(() => playerFeedback.classList.remove("is-visible"), 1200);
 };
 
-const toggleFullscreen = async () => {
-  try {
-    if (document.fullscreenElement) await document.exitFullscreen?.();
-    else if (shell?.requestFullscreen) await shell.requestFullscreen();
-    else if (video?.webkitEnterFullscreen) video.webkitEnterFullscreen();
-    else showPlayerFeedback("当前浏览器不支持全屏");
-  } catch {
-    showPlayerFeedback("暂时无法进入全屏");
+const fullscreenHistoryKey = 'videorecbackViewportFullscreen';
+const fullscreenElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+const syncFullscreen = () => {
+  const fullscreen = Boolean(fullscreenElement() || shell?.classList.contains('is-viewport-fullscreen'));
+  const label = fullscreen ? '退出全屏' : '全屏';
+  fullscreenToggle?.setAttribute('aria-label', label);
+  fullscreenToggle?.setAttribute('title', label);
+  fullscreenToggle?.setAttribute('aria-pressed', String(fullscreen));
+};
+const setViewportFullscreen = (enabled, parentAlreadyReset = false) => {
+  if (!parentAlreadyReset && shell?.dataset.embed === '1' && window.parent !== window) {
+    try {
+      const expanded = window.parent.VideoRecBackPlayer?.setViewportFullscreen(window.frameElement, document, enabled, reason => {
+        if (reason === 'user') { void toggleFullscreen(); return; }
+        setViewportFullscreen(false, true);
+        if (history.state?.[fullscreenHistoryKey]) {
+          const state = { ...history.state };
+          delete state[fullscreenHistoryKey];
+          try { history.replaceState(state, ''); } catch {}
+        }
+      });
+      if (enabled && !expanded) return false;
+    } catch { if (enabled) return false; }
   }
+  shell?.classList.toggle('is-viewport-fullscreen', enabled);
+  document.body.classList.toggle('is-viewport-fullscreen', enabled);
+  syncFullscreen();
+  return true;
+};
+const toggleFullscreen = async () => {
+  if (!shell) return;
+  if (shell.classList.contains('is-viewport-fullscreen')) {
+    setViewportFullscreen(false);
+    if (history.state?.[fullscreenHistoryKey]) history.back();
+    return;
+  }
+  const exit = document.exitFullscreen || document.webkitExitFullscreen;
+  if (fullscreenElement() && exit) {
+    try { await exit.call(document); } catch { showPlayerFeedback('暂时无法退出全屏'); }
+    return;
+  }
+  const request = document.fullscreenEnabled && shell.requestFullscreen ||
+    document.webkitFullscreenEnabled && shell.webkitRequestFullscreen;
+  if (request) {
+    try { await request.call(shell); return; } catch { /* Keep the player in view with its own controls. */ }
+  }
+  if (!setViewportFullscreen(true)) { showPlayerFeedback('暂时无法进入全屏'); return; }
+  try { history.pushState({ ...history.state, [fullscreenHistoryKey]: true }, ''); } catch {}
 };
 
 let mediaLoaded = false;
+let initialSeekTime = 0;
 let seekingWithControl = false;
 let fallbackOriginalToTranscode = () => false;
 
@@ -266,10 +320,73 @@ const togglePlayback = () => {
   }
 };
 
+const startSpeedHold = source => {
+  speedHolds.add(source);
+  syncPlaybackRate();
+  showPlayerFeedback(`${heldPlaybackRate}×`);
+  if (video.paused && !playbackRequested) togglePlayback();
+};
+
+const stopSpeedHold = source => {
+  if (speedHolds.delete(source)) syncPlaybackRate();
+};
+
+const seekButtons = [...document.querySelectorAll("[data-seek-step]")];
+const backwardSeekSeconds = Math.abs(Number(seekButtons.find((button) => Number(button.dataset.seekStep) < 0)?.dataset.seekStep || 10));
+const forwardSeekSeconds = Number(seekButtons.find((button) => Number(button.dataset.seekStep) > 0)?.dataset.seekStep || 10);
+
 const seekBy = (seconds) => {
   if (!video) return;
   setLogicalCurrentTime(getLogicalCurrentTime() + seconds);
-  showPlayerFeedback(`${seconds > 0 ? "前进" : "后退"} ${Math.abs(seconds)} 秒`);
+  const secondsLabel = Number(Math.abs(seconds).toFixed(2));
+  showPlayerFeedback(`${seconds > 0 ? "前进" : "后退"} ${secondsLabel} 秒`);
+};
+
+const seekInDirection = (direction) => seekBy(direction < 0 ? -backwardSeekSeconds : forwardSeekSeconds);
+const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.35 ? Math.sign(dx) : 0;
+
+const bindTouchPlayback = (surface, canSwipeToSeek) => {
+  let press;
+  const cancelHold = () => {
+    window.clearTimeout(press?.timer);
+    stopSpeedHold('touch');
+  };
+  const cancelTouch = () => {
+    cancelHold();
+    press = null;
+  };
+  surface.addEventListener('touchstart', event => {
+    cancelTouch();
+    if (event.touches.length !== 1 || event.target.closest(playerControlSelector)) return;
+    const start = event.touches[0];
+    press = { start, boosted: false, timer: window.setTimeout(() => {
+      press.boosted = true;
+      startSpeedHold('touch');
+    }, longPressMs) };
+  }, { passive: true });
+  surface.addEventListener('touchmove', event => {
+    if (!press) return;
+    const { start } = press;
+    const point = event.touches[0];
+    if (event.touches.length !== 1 || point.identifier !== start.identifier ||
+      Math.hypot(point.clientX - start.clientX, point.clientY - start.clientY) > 10) cancelHold();
+  }, { passive: true });
+  surface.addEventListener('touchcancel', cancelTouch, { passive: true });
+  surface.addEventListener('contextmenu', event => { if (press) event.preventDefault(); });
+  window.addEventListener('blur', cancelTouch);
+  window.addEventListener('pagehide', cancelTouch);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) cancelTouch(); });
+  surface.addEventListener('touchend', event => {
+    if (!press) return;
+    const { start, boosted } = press;
+    const end = [...event.changedTouches].find(touch => touch.identifier === start.identifier);
+    if (!end) return;
+    cancelTouch();
+    const direction = canSwipeToSeek && !boosted &&
+      horizontalSwipe(end.clientX - start.clientX, end.clientY - start.clientY);
+    if ((boosted || direction) && event.cancelable) event.preventDefault();
+    if (direction) seekInDirection(direction);
+  }, { passive: false });
 };
 
 const changeVolumeBy = (delta) => {
@@ -281,9 +398,43 @@ const changeVolumeBy = (delta) => {
 };
 
 const isEditableKeyTarget = (target) => {
-  if (!(target instanceof Element)) return false;
-  if (target.closest("[contenteditable='true']")) return true;
-  return Boolean(target.closest("input, select, textarea, button, summary, a, [data-player-metadata]"));
+  return Boolean(target?.closest?.('input, select, textarea, button, summary, a, [contenteditable], [role=slider], [role=separator], [data-player-metadata]'));
+};
+
+const isSpaceKey = event => event.key === ' ' || event.key === 'Spacebar';
+let spacePressTimer;
+const cancelSpacePress = () => {
+  window.clearTimeout(spacePressTimer);
+  spacePressTimer = undefined;
+  stopSpeedHold('space');
+};
+const playbackKeys = {
+  down(event) {
+    if (event.defaultPrevented || event.altKey || event.metaKey) return;
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+      if (event.target?.closest?.('input, select, textarea, [contenteditable], [role=slider], [role=separator], .quality-menu[open], [data-player-metadata]')) return;
+      const forward = event.key === 'ArrowRight';
+      if (event.ctrlKey && event.shiftKey) return;
+      event.preventDefault();
+      const step = forward ? forwardSeekSeconds : -backwardSeekSeconds;
+      seekBy(event.shiftKey ? step / 3 : step * (event.ctrlKey ? 2.5 : 1));
+    } else if (isSpaceKey(event) && !event.ctrlKey && !event.shiftKey && !isEditableKeyTarget(event.target)) {
+      event.preventDefault();
+      if (event.repeat || spacePressTimer !== undefined || speedHolds.has('space')) return;
+      spacePressTimer = window.setTimeout(() => {
+        spacePressTimer = undefined;
+        startSpeedHold('space');
+      }, longPressMs);
+    }
+  },
+  up(event) {
+    if (!isSpaceKey(event) || (spacePressTimer === undefined && !speedHolds.has('space'))) return;
+    event.preventDefault();
+    const tapped = spacePressTimer !== undefined;
+    cancelSpacePress();
+    if (tapped) togglePlayback();
+  },
+  cancel: cancelSpacePress,
 };
 
 const getLogicalDuration = () => {
@@ -293,6 +444,7 @@ const getLogicalDuration = () => {
 };
 
 const getLogicalCurrentTime = () => {
+  if (!mediaLoaded) return initialSeekTime;
   if (!video || !Number.isFinite(video.currentTime)) return mediaTimeOffset;
   return mediaTimeOffset + video.currentTime;
 };
@@ -303,7 +455,8 @@ const setLogicalCurrentTime = (time) => {
   const nextTime = clamp(time, 0, Number.isFinite(duration) ? duration : time);
   const currentQuality = video.dataset.currentQuality || "original";
   if (!mediaLoaded) {
-    mediaTimeOffset = 0;
+    initialSeekTime = nextTime;
+    syncProgressUi();
     return;
   }
   const relativeTime = nextTime - mediaTimeOffset;
@@ -421,6 +574,19 @@ const setExposure = (nextExposure) => {
 };
 
 if (video) {
+  if (loopToggle) {
+    try { loopToggle.checked = localStorage.getItem(loopPreferenceKey) !== '0'; } catch {}
+    syncLoopPlayback();
+    loopToggle.addEventListener('change', () => {
+      syncLoopPlayback();
+      try { localStorage.setItem(loopPreferenceKey, loopToggle.checked ? '1' : '0'); } catch {}
+    });
+    window.addEventListener('storage', event => {
+      if (event.storageArea !== localStorage || (event.key !== loopPreferenceKey && event.key !== null)) return;
+      loopToggle.checked = event.newValue !== '0';
+      syncLoopPlayback();
+    });
+  }
   const configuredVolume = Number(shell?.dataset.defaultVolume ?? 0.2);
   video.volume = clamp(Number.isFinite(configuredVolume) ? configuredVolume : 0.2, 0, 1);
   video.dataset.appliedVolume = String(video.volume);
@@ -519,6 +685,7 @@ if (video) {
       syncQualityUi(quality);
       if (!mediaLoaded) {
         video.dataset.currentQuality = quality;
+        syncLoopPlayback();
         return;
       }
       if (video.dataset.currentQuality === quality && !transcodeBlocked && !video.error) return;
@@ -531,12 +698,12 @@ if (video) {
 
     applyQualityAt = async (quality, resumeAt, forcePlay = false) => {
       const wasPaused = video.paused;
-      const playbackRate = video.playbackRate;
       const volume = video.volume;
       const switchId = ++qualitySwitchId;
       const shouldPlay = forcePlay || playbackRequested || !wasPaused;
       requestCurrentPlayback = () => {
         if (switchId !== qualitySwitchId || transcodeBlocked || !playbackRequested) return;
+        syncPlaybackRate();
         video.play().catch(error => {
           if (switchId !== qualitySwitchId || !playbackRequested || transcodeBlocked) return;
           if (error.name === 'AbortError') return;
@@ -553,8 +720,7 @@ if (video) {
       };
       const resume = () => {
         if (switchId !== qualitySwitchId || transcodeBlocked) return;
-        video.playbackRate = playbackRate;
-        video.defaultPlaybackRate = playbackRate;
+        syncPlaybackRate();
         video.volume = volume;
         syncVolumeUi();
         syncProgressUi();
@@ -562,6 +728,7 @@ if (video) {
         if (shouldPlay) requestCurrentPlayback();
       };
       video.dataset.currentQuality = quality;
+      syncLoopPlayback();
       mediaLoaded = true;
       shell?.classList.add("has-media");
       if (playerPoster) playerPoster.hidden = true;
@@ -668,6 +835,7 @@ if (video) {
       }
       hideTranscodeOverlay();
       video.dataset.currentQuality = "original";
+      syncLoopPlayback();
       mediaTimeOffset = 0;
       video.addEventListener("loadedmetadata", () => {
         if (switchId !== qualitySwitchId) return;
@@ -712,10 +880,8 @@ if (video) {
       speedSlider.style.setProperty("--speed-index", String(index));
       speedSlider.setAttribute("aria-valuetext", `${nextRate} 倍速`);
       if (speedValue) speedValue.textContent = `${nextRate}×`;
-      if (video.playbackRate !== nextRate) {
-        video.playbackRate = nextRate;
-        video.defaultPlaybackRate = nextRate;
-      }
+      video.defaultPlaybackRate = nextRate;
+      syncPlaybackRate();
     };
     applySpeed();
     speedSlider.addEventListener("input", applySpeed);
@@ -770,6 +936,11 @@ if (video) {
     if (video.dataset.currentQuality !== "original" && !playbackRequested) scheduleHlsStop(60000);
   });
   video.addEventListener("ended", () => {
+    if (video.ended && loopToggle?.checked && !transcodeBlocked && applyQualityAt) {
+      // A seek can make the HLS source start partway through the video.
+      applyQualityAt(video.dataset.currentQuality || 'original', 0, true);
+      return;
+    }
     playbackRequested = false;
     clearPlaybackStartup();
     syncPlayUi();
@@ -801,8 +972,9 @@ if (video) {
   });
   flatPlayButton?.addEventListener("click", togglePlayback);
   centerAction?.addEventListener("click", togglePlayback);
+  if (stage) bindTouchPlayback(stage, shell?.dataset.videoType !== 'panorama');
   stage?.addEventListener("click", (event) => {
-    if (event.target.closest("button, input, select, textarea, label, a, summary, details, [data-player-center-action]")) return;
+    if (event.target.closest(playerControlSelector)) return;
     if (shell?.dataset.videoType === "panorama" && event.target.closest("#panoramaCanvas")) return;
     togglePlayback();
   });
@@ -811,27 +983,29 @@ if (video) {
     button.addEventListener("click", () => seekBy(Number(button.dataset.seekStep || 0)));
   }
   fullscreenToggle?.addEventListener("click", toggleFullscreen);
-  document.addEventListener("fullscreenchange", () => {
-    const fullscreen = Boolean(document.fullscreenElement);
-    fullscreenToggle?.setAttribute("aria-label", fullscreen ? "退出全屏" : "全屏");
-    fullscreenToggle?.setAttribute("title", fullscreen ? "退出全屏" : "全屏");
+  document.addEventListener('fullscreenchange', syncFullscreen);
+  document.addEventListener('webkitfullscreenchange', syncFullscreen);
+  window.addEventListener('popstate', event => setViewportFullscreen(Boolean(event.state?.[fullscreenHistoryKey])));
+  window.addEventListener('pageshow', () => setViewportFullscreen(Boolean(history.state?.[fullscreenHistoryKey])));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && shell?.classList.contains('is-viewport-fullscreen')) {
+      event.preventDefault();
+      void toggleFullscreen();
+    }
   });
   if (seekControl) seekControl.addEventListener("pointerup", () => {
     seekingWithControl = false;
     window.requestAnimationFrame(syncProgressUi);
   });
+  document.addEventListener('keydown', playbackKeys.down);
+  document.addEventListener('keyup', playbackKeys.up);
+  window.addEventListener('blur', playbackKeys.cancel);
+  window.addEventListener('pagehide', playbackKeys.cancel);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) playbackKeys.cancel(); });
   document.addEventListener("keydown", (event) => {
-    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || isEditableKeyTarget(event.target)) return;
-    if (event.key === " " || event.key === "Spacebar") {
-      event.preventDefault();
-      togglePlayback();
-    } else if (event.key === "ArrowLeft") {
-      event.preventDefault();
-      seekBy(-10);
-    } else if (event.key === "ArrowRight") {
-      event.preventDefault();
-      seekBy(10);
-    } else if (event.key === "ArrowUp") {
+    if (event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (isEditableKeyTarget(event.target)) return;
+    if (event.key === "ArrowUp") {
       event.preventDefault();
       changeVolumeBy(0.05);
     } else if (event.key === "ArrowDown") {
@@ -953,13 +1127,13 @@ document.querySelector("[data-player-close]")?.addEventListener("click", closePl
 // Keep the original embedded toolbar as a fallback when no matching parent exists.
 if (shell?.dataset.embed === '1' && window.parent !== window) {
   try {
-    if (window.parent.VideoRecBackPlayer?.mountHeader(window.frameElement, document)) {
+    if (window.parent.VideoRecBackPlayer?.mountHeader(window.frameElement, document, playbackKeys)) {
       document.querySelector('.player-toolbar--embed').hidden = true;
       shell.classList.add('has-parent-toolbar');
     }
   } catch { /* A standalone or cross-origin embed keeps its own controls. */ }
 }
-window.addEventListener("pagehide", () => { clearPlaybackStartup(); stopHlsHeartbeat(true); });
+window.addEventListener("pagehide", () => { setViewportFullscreen(false); clearPlaybackStartup(); stopHlsHeartbeat(true); });
 window.addEventListener("beforeunload", () => stopHlsHeartbeat(true));
 document.addEventListener("visibilitychange", () => {
   if (video?.dataset.currentQuality === "original") return;
@@ -1031,6 +1205,8 @@ async function initPanorama() {
   let aspect = 16 / 9;
   const pointers = new Map();
   let lastPinchDistance = 0;
+  let twoFingerGesture;
+  let gestureFrame = 0;
   let primaryPointerStart = null;
 
   const setFov = (next) => {
@@ -1044,6 +1220,23 @@ async function initPanorama() {
     const points = [...pointers.values()];
     if (points.length < 2) return 0;
     return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
+  };
+  const updateTwoFingerGesture = () => {
+    if (!twoFingerGesture || pointers.size !== 2) return;
+    const [left, right] = pointers.values();
+    const distance = distanceBetweenPointers();
+    const distanceDelta = distance - twoFingerGesture.distance;
+    if (twoFingerGesture.pinching) {
+      setFov(fov - (distance - lastPinchDistance) * 0.08);
+    } else if (!twoFingerGesture.direction && Math.abs(distanceDelta) >= 18) {
+      twoFingerGesture.pinching = true;
+      setFov(fov - distanceDelta * 0.08);
+    } else {
+      const dx = (left.x + right.x) / 2 - twoFingerGesture.x;
+      const dy = (left.y + right.y) / 2 - twoFingerGesture.y;
+      twoFingerGesture.direction = horizontalSwipe(dx, dy);
+    }
+    lastPinchDistance = distance;
   };
   const resize = () => {
     const rect = canvas.parentElement.getBoundingClientRect();
@@ -1062,9 +1255,19 @@ async function initPanorama() {
     moved = false;
     primaryPointerStart = { x: event.clientX, y: event.clientY, time: Date.now() };
     canvas.focus({ preventScroll: true });
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY, type: event.pointerType });
     if (pointers.size === 2) {
+      moved = true;
       lastPinchDistance = distanceBetweenPointers();
+      const [left, right] = pointers.values();
+      if (left.type === 'touch' && right.type === 'touch') {
+        twoFingerGesture = {
+          x: (left.x + right.x) / 2, y: (left.y + right.y) / 2,
+          distance: lastPinchDistance, direction: 0, pinching: false,
+        };
+      }
+    } else if (pointers.size > 2) {
+      twoFingerGesture = null;
     }
     canvas.setPointerCapture(event.pointerId);
   };
@@ -1077,10 +1280,14 @@ async function initPanorama() {
     const totalDx = primaryPointerStart ? event.clientX - primaryPointerStart.x : dx;
     const totalDy = primaryPointerStart ? event.clientY - primaryPointerStart.y : dy;
     if (Math.abs(dx) + Math.abs(dy) > 3 || Math.hypot(totalDx, totalDy) > 6) moved = true;
-    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    pointers.set(event.pointerId, { ...previous, x: event.clientX, y: event.clientY });
 
     if (pointers.size >= 2) {
       moved = true;
+      if (twoFingerGesture) {
+        if (!gestureFrame) gestureFrame = requestAnimationFrame(() => { gestureFrame = 0; updateTwoFingerGesture(); });
+        return;
+      }
       const nextDistance = distanceBetweenPointers();
       if (lastPinchDistance) setFov(fov - (nextDistance - lastPinchDistance) * 0.08);
       lastPinchDistance = nextDistance;
@@ -1090,6 +1297,15 @@ async function initPanorama() {
     applyViewDelta(dx, dy);
   };
   const pointerUp = (event) => {
+    if (gestureFrame) {
+      cancelAnimationFrame(gestureFrame);
+      gestureFrame = 0;
+      if (event.type === 'pointerup') updateTwoFingerGesture();
+    }
+    if (pointers.has(event.pointerId) && twoFingerGesture?.direction && event.type === 'pointerup') {
+      seekInDirection(twoFingerGesture.direction);
+    }
+    twoFingerGesture = null;
     pointers.delete(event.pointerId);
     if (moved) suppressClickUntil = Date.now() + 420;
     if (!pointers.size) primaryPointerStart = null;
@@ -1134,6 +1350,7 @@ async function initPanorama() {
     }
     togglePlayback();
   });
+  stage?.classList.add('has-panorama-controls');
 
   resize();
 

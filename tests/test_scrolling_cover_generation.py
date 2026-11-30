@@ -71,6 +71,8 @@ def test_long_sequence_seeks_in_one_process_uses_quality_40_and_preserves_existi
     assert command.count("-i") == 16
     timestamps = [float(command[index + 1]) for index, part in enumerate(command) if part == "-ss"]
     assert timestamps == sorted(timestamps)
+    assert timestamps[0] == 3600 / 32
+    assert timestamps[1:] == [3600 * index / 16 for index in range(1, 16)]
     assert len(set(timestamps)) == 16 and timestamps[-1] < 3600
     assert command[command.index("-quality") + 1] == "40"
     previous = output.read_bytes()
@@ -84,3 +86,22 @@ def test_long_sequence_seeks_in_one_process_uses_quality_40_and_preserves_existi
         thumbnails.generate_scrolling_thumbnail(Path("bad.mp4"), output, 5)
     assert output.read_bytes() == previous
     assert not list(tmp_path.glob("scrolling-*"))
+
+
+def test_short_sequence_opens_after_zero_without_shifting_the_rest_of_the_sheet(tmp_path):
+    source = tmp_path / "levels.mkv"
+    subprocess.run([
+        thumbnails.require_tool("ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "lavfi", "-i", "color=black:size=64x36:rate=64:duration=1,geq=lum=16+N*3:cb=128:cr=128",
+        "-c:v", "ffv1", str(source),
+    ], check=True, capture_output=True, timeout=30)
+    output = tmp_path / "sequence.webp"
+    thumbnails.generate_scrolling_thumbnail(source, output, 1)
+    with Image.open(output) as sheet:
+        levels = [sheet.getpixel((index % 4 * 490 + 245, index // 4 * 276 + 138))[0]
+                  for index in range(16)]
+    # The source begins black. The opening sample is halfway to the next
+    # sample, while every remaining frame retains its regular 1/16 interval.
+    assert 3 <= levels[0] <= 12
+    assert all(right > left for left, right in zip(levels, levels[1:]))
+    assert levels[-1] >= 200

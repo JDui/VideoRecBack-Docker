@@ -1,4 +1,4 @@
-{% macro icon(name) -%}
+{% macro icon(name, number=none) -%}
 <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
   {% if name == 'back' %}<path d="m15 5-7 7 7 7"/>
   {% elif name == 'close' %}<path d="m6 6 12 12M6 18 18 6"/>
@@ -9,8 +9,8 @@
   {% elif name == 'timeline' %}<path d="M5 3v18M5 5h14M5 10h9M5 15h14M5 20h9"/>
   {% elif name == 'search' %}<circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/>
   {% elif name == 'download' %}<path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/>
-  {% elif name == 'rewind' %}<path d="M3 9a9 9 0 1 1 1 9M3 4v5h5"/><text x="7" y="16" stroke="none" fill="currentColor" font-size="9" font-weight="600">10</text>
-  {% elif name == 'forward' %}<path d="M21 9a9 9 0 1 0-1 9m1-14v5h-5"/><text x="7" y="16" stroke="none" fill="currentColor" font-size="9" font-weight="600">10</text>
+  {% elif name == 'rewind' %}<path d="M3 9a9 9 0 1 1 1 9M3 4v5h5"/><text x="12" y="16" text-anchor="middle" stroke="none" fill="currentColor" font-size="{{ 7 if number is not none and number >= 100 else 9 }}" font-weight="600">{{ number if number is not none else 10 }}</text>
+  {% elif name == 'forward' %}<path d="M21 9a9 9 0 1 0-1 9m1-14v5h-5"/><text x="12" y="16" text-anchor="middle" stroke="none" fill="currentColor" font-size="{{ 7 if number is not none and number >= 100 else 9 }}" font-weight="600">{{ number if number is not none else 10 }}</text>
   {% endif %}
 </svg>
 {%- endmacro %}

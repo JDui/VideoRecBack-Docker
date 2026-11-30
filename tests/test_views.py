@@ -101,7 +101,7 @@ def test_settings_page_includes_thumbnail_refresh(monkeypatch, tmp_path):
     assert "内网直连" in response.text
     assert "服务器连通测试" in response.text
     assert "/static/intranet.js?v=2.6.9" in response.text
-    assert "/static/settings.js?v=4" in response.text
+    assert re.search(r'src="/static/settings\.js\?v=\d+', response.text)
     assert '<option value="ultra"' in response.text
     assert "需要确认的操作" in response.text
     assert "确认要刷新所有封面吗" in response.text
