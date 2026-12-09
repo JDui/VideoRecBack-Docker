@@ -1,7 +1,7 @@
 <style>
-  html[data-page-pending] { background:#f0f1f4; }
+  html[data-page-pending] { background:#f3f5f8; }
   html[data-page-pending] body:not([data-intranet-preflight]) { visibility:hidden; }
-  .page-loader { position:fixed; inset:0; z-index:10000; padding:28px clamp(16px,3vw,44px); box-sizing:border-box; background:linear-gradient(125deg,#dfe6ee,#ece8ef 55%,#eee5dc); color:#5d6471; font:14px system-ui,-apple-system,sans-serif; opacity:1; transition:opacity 180ms ease; pointer-events:auto; }
+  .page-loader { position:fixed; inset:0; z-index:10000; padding:28px clamp(16px,3vw,44px); box-sizing:border-box; background:linear-gradient(145deg,#eaf0f8,#f3f5f8 75%); color:#596679; font:14px "MiSans VF",MiSans,system-ui,sans-serif; opacity:1; transition:opacity 160ms ease; pointer-events:auto; }
   .page-loader.is-leaving { opacity:0; }
   .page-loader.is-navigation { inset:0 0 auto; height:3px; padding:0; overflow:hidden; background:transparent; pointer-events:none; }
   .page-loader.is-navigation::before { content:""; display:block; width:40%; height:100%; background:#007aff; animation:loader-progress 1.2s cubic-bezier(.4,0,.2,1) infinite; }
@@ -68,7 +68,11 @@
     loader.classList.add('is-leaving');
     hideTimer = setTimeout(() => loader.remove(), matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 190);
   };
-  window.VideoRecBackLoading = { show, hide, fail, hold: () => holds++, release: () => { holds = Math.max(0, holds - 1); if (!holds && document.readyState !== 'loading') requestAnimationFrame(() => requestAnimationFrame(hide)); } };
+  const whenReady = callback => {
+    if (revealed) callback();
+    else window.addEventListener('videorecback:ready', callback, { once: true });
+  };
+  window.VideoRecBackLoading = { show, hide, fail, whenReady, hold: () => holds++, release: () => { holds = Math.max(0, holds - 1); if (!holds && document.readyState !== 'loading') requestAnimationFrame(() => requestAnimationFrame(hide)); } };
   show();
   document.addEventListener('DOMContentLoaded', async () => {
     if (document.body.dataset.intranetPreflight === '1') return;

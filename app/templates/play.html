@@ -47,7 +47,7 @@
               {% if settings.show_date %}<div><dt>文件修改日期</dt><dd>{{ video.mtime|date }}</dd></div>{% endif %}
               <div><dt>所属目录</dt><dd>{{ video.folder or '根目录' }}</dd></div>
             </dl>
-            <a class="player-detail-settings" href="/video/{{ video.id }}">{{ icon('settings') }}<span>视频详细设置</span></a>
+            <a class="player-detail-settings" href="/video/{{ video.id }}?{{ {'return': request.url.path ~ ('?' ~ request.url.query if request.url.query else '')}|urlencode }}">{{ icon('settings') }}<span>视频详细设置</span></a>
           </div>
         </details>
         {% endif %}
@@ -133,5 +133,5 @@
 {% endblock %}
 {% block scripts %}
   <script type="application/x-vbr-script" data-page-script src="/static/vendor/hls.min.js"></script>
-  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.11&amp;revision=21"></script>
+  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.11&amp;revision=22"></script>
 {% endblock %}

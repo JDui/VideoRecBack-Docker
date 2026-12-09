@@ -516,7 +516,7 @@ button:active {
   box-shadow: var(--shadow-strong);
   display: grid;
   gap: 10px;
-  grid-template-columns: repeat(3, minmax(120px, 1fr)) auto;
+  --filter-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
   padding: 12px;
   position: absolute;

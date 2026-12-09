@@ -78,6 +78,7 @@ class ScanSummary:
     errors: int = 0
     deleted: int = 0
     skipped: int = 0
+    error: str = ""
 
 
 @dataclass(slots=True)
@@ -215,7 +216,8 @@ class Scanner:
     def _scan_sync(self, settings: Settings) -> ScanSummary:
         summary = ScanSummary()
         root = Path(settings.video_root)
-        if not root.exists():
+        if not root.is_dir():
+            summary.error = "视频目录不存在或不是目录。"
             return summary
 
         extensions = {ext.lower() for ext in settings.video_extensions}
@@ -235,9 +237,7 @@ class Scanner:
                 continue
 
             relative_path = safe_relative_path(path, root)
-            folder = str(Path(relative_path).parent)
-            if folder == ".":
-                folder = "/"
+            folder = relative_path.rpartition("/")[0] or "/"
             if row["relative_path"] != relative_path or row["folder"] != folder or not row["mtime_ns"]:
                 metadata_updates.append((snapshot.mtime_ns, relative_path, folder, int(row["id"])))
             if media_data_incomplete(row) or (
@@ -247,8 +247,11 @@ class Scanner:
                 incomplete_ids.append(int(row["id"]))
 
         summary.indexed = self._record_changed_files(changed, root, incomplete_ids, metadata_updates)
-        missing = [row for path, row in existing.items() if path not in seen_paths]
-        summary.deleted = self._delete_video_records(missing)
+        if summary.errors:
+            summary.error = "部分目录或文件无法读取，已保留现有索引。"
+        else:
+            missing = [row for path, row in existing.items() if path not in seen_paths]
+            summary.deleted = self._delete_video_records(missing)
         return summary
 
     def _load_video_index(self) -> dict[str, object]:
@@ -284,9 +287,7 @@ class Scanner:
             for snapshot in snapshots:
                 path = snapshot.path
                 relative_path = safe_relative_path(path, root)
-                folder = str(Path(relative_path).parent)
-                if folder == ".":
-                    folder = "/"
+                folder = relative_path.rpartition("/")[0] or "/"
                 row = conn.execute(
                     """
                     INSERT INTO videos (
@@ -327,7 +328,7 @@ class Scanner:
                         path.name,
                         relative_path,
                         folder,
-                        detect_video_type(path),
+                        detect_video_type(relative_path),
                         snapshot.size_bytes,
                         snapshot.mtime,
                         snapshot.mtime_ns,
@@ -618,11 +619,8 @@ class Scanner:
         stat = path.stat()
         path_text = str(path)
         name = path.name
-        video_type = detect_video_type(path)
         relative_path = safe_relative_path(path, root)
-        folder = str(Path(relative_path).parent)
-        if folder == ".":
-            folder = "/"
+        folder = relative_path.rpartition("/")[0] or "/"
 
         unchanged_thumbnail_args: tuple[int, str, float | None] | None = None
         unchanged_scrolling_args: tuple[int, float | None] | None = None
@@ -705,7 +703,7 @@ class Scanner:
             thumb_status = "error"
             thumb_error = str(exc)
         aspect_ratio = calculate_aspect_ratio(width, height)
-        video_type = detect_video_type(path, width, height)
+        video_type = detect_video_type(relative_path, width, height)
 
         thumb_path = str(self.cache_dir / f"{stable_id(path_text)}.webp")
         with self.db.connect() as conn:
@@ -859,7 +857,7 @@ class Scanner:
         with self.db.connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, path, type, duration_seconds, width, height
+                SELECT id, path, relative_path, type, duration_seconds, width, height
                 FROM videos
                 WHERE missing = 0
                 ORDER BY id ASC
@@ -870,7 +868,7 @@ class Scanner:
         for row in rows:
             if row["type"] == "panorama":
                 continue
-            if detect_video_type(row["path"], row["width"], row["height"]) != "panorama":
+            if detect_video_type(row["relative_path"] or Path(row["path"]).name, row["width"], row["height"]) != "panorama":
                 continue
             video_id = int(row["id"])
             path = Path(row["path"])
@@ -995,8 +993,11 @@ class Scanner:
                     (probe.hdr_format, video_id),
                 )
             return True
-        video_type = detect_video_type(path, probe.width, probe.height)
         with self.db.connect() as conn:
+            row = conn.execute("SELECT relative_path FROM videos WHERE id = ?", (video_id,)).fetchone()
+            if row is None:
+                return False
+            video_type = detect_video_type(row["relative_path"] or path.name, probe.width, probe.height)
             conn.execute(
                 """
                 UPDATE videos
@@ -1298,7 +1299,7 @@ def is_tenbit_depth(bit_depth: int | None) -> int | None:
 
 def safe_relative_path(path: Path, root: Path) -> str:
     try:
-        return str(path.relative_to(root))
+        return path.relative_to(root).as_posix()
     except ValueError:
         return path.name
 

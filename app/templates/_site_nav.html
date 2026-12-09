@@ -20,4 +20,11 @@
       </div>
     </div>
   </header>
+  {% if library_urls or active in ['home', 'settings'] %}
+    <div class="scan-feedback" data-scan-feedback {% if not scan_error %}hidden{% endif %}>
+      <p role="status" data-scan-error>{{ scan_error or '' }}</p>
+      <a href="/settings#library">检查视频目录</a>
+      <button type="button" data-scan-dismiss aria-label="关闭扫描提示">{{ icon('close') }}</button>
+    </div>
+  {% endif %}
 {% endmacro %}

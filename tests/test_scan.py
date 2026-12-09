@@ -42,6 +42,23 @@ def test_scan_json_starts_without_redirect_and_reuses_running_scan(scan_app):
     assert len(calls) == 1
 
 
+def test_unavailable_scan_root_keeps_existing_index(scan_app, tmp_path):
+    app, _ = scan_app
+    root = tmp_path / "media"
+    with app.state.db.connect() as conn:
+        conn.execute(
+            "INSERT INTO videos(path, name, mtime, missing, type, size_bytes) VALUES (?, ?, 0, 0, 'flat', 1)",
+            (str(root / "sample.mp4"), "sample.mp4"),
+        )
+
+    result = app.state.scanner._scan_sync(Settings(video_root=str(root)))
+
+    assert result.error == "视频目录不存在或不是目录。"
+    assert result.deleted == 0
+    with app.state.db.connect() as conn:
+        assert conn.execute("SELECT missing FROM videos").fetchone()["missing"] == 0
+
+
 @pytest.mark.parametrize("referer, target", [
     ("http://testserver/library?view=calendar&type=flat", "/library?view=calendar&type=flat&scan=running"),
     ("http://testserver/?view=folders&folder=travel&scan=old", "/?view=folders&folder=travel&scan=running"),

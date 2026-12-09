@@ -8,6 +8,7 @@
   const more = dialog.querySelector('[data-errors-more]');
   const retryAll = dialog.querySelector('[data-errors-retry-all]');
   const entries = new Map();
+  const retried = new Set();
   let offset = 0;
   let loading = false;
   let retrying = false;
@@ -37,7 +38,8 @@
     entry.retry.textContent = text;
     entry.retry.disabled = state.thumb_status === 'ready' || active(state) || retrying;
     entry.state.textContent = state.thumb_status === 'ready' ? '封面已生成成功，可关闭后继续浏览。' :
-      state.job_status === 'error' ? '重试未成功，请根据原因检查原视频。' : active(state) ? `${text}，无需重复提交。` : '';
+      state.job_status === 'error' && retried.has(state.id) ? '重试未成功，请根据原因检查原视频。' :
+      active(state) ? `${text}，无需重复提交。` : '';
   };
   const controls = () => {
     retryAll.disabled = retrying || loading || totalFailed === 0;
@@ -92,6 +94,7 @@
       const result = await response.json();
       if (current !== generation || !dialog.open) return;
       for (const id of result.video_ids) {
+        retried.add(id);
         const entry = entries.get(id);
         if (entry) update(entry, { thumb_status: 'pending', job_status: 'pending' });
       }
@@ -130,7 +133,11 @@
     if (entries.has(video.id)) return;
     const item = make('li');
     const link = make('a', video.name);
-    link.href = `/video/${video.id}`;
+    const source = new URL(location.href);
+    source.hash = 'thumbnail-errors';
+    const detail = new URL(`/video/${video.id}`, location.origin);
+    detail.searchParams.set('return', source.pathname + source.search + source.hash);
+    link.href = detail.href;
     const entry = { video, reason: make('strong'), hint: make('p'), failed: make('p'), log: make('pre'),
       state: make('p', '', 'thumbnail-retry-state'), retry: make('button'), copy: make('button', '复制详情') };
     entry.copy.type = entry.retry.type = 'button';
@@ -172,7 +179,15 @@
       }
     } finally { if (current === generation) { loading = false; controls(); schedulePoll(); } }
   };
-  trigger.addEventListener('click', () => { controller?.abort(); loading = false; dialog.showModal(); announce(''); load(true); });
+  const open = () => {
+    controller?.abort();
+    loading = false;
+    dialog.showModal();
+    announce('');
+    load(true);
+  };
+  trigger.addEventListener('click', open);
+  if (location.hash === '#thumbnail-errors') window.VideoRecBackLoading.whenReady(open);
   retryAll.addEventListener('click', () => retry());
   more.addEventListener('click', () => load(needsRefresh));
   dialog.querySelector('[data-errors-refresh]').addEventListener('click', () => load(true));
@@ -181,6 +196,7 @@
   dialog.addEventListener('keydown', event => { if (event.key === 'Escape') event.stopPropagation(); });
   dialog.addEventListener('close', () => {
     generation += 1; controller?.abort(); clearTimeout(pollTimer);
+    if (location.hash === '#thumbnail-errors') history.replaceState(history.state, '', location.pathname + location.search);
     trigger.focus({ preventScroll: true });
   });
   dialog.addEventListener('click', event => {

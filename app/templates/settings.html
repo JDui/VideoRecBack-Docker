@@ -231,6 +231,8 @@
       </section>
     </div>
   </div>
+{% endblock %}
+{% block overlays %}
   <footer class="preferences-savebar"><div>
     <p role="status" data-settings-save-status>{{ '设置已保存。' if request.query_params.get('saved') == '1' else '设置只在保存后生效。' }}</p>
     <button type="submit" form="preferences-form" data-settings-save>保存设置</button>

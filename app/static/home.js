@@ -167,19 +167,27 @@ shuffleButton?.addEventListener('click', async () => {
 });
 
 document.addEventListener('click', event => {
-  if (!event.target.closest('[data-home-video]')) return;
+  const link = event.target.closest('[data-home-video]');
+  if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   try {
-    const state = JSON.stringify({ url: '/', hash: '', scrollTop: window.scrollY, view: 'home', savedAt: Date.now() });
-    sessionStorage.setItem('videorecback-return-state', state);
-    localStorage.setItem('videorecback-return-state', state);
-    sessionStorage.setItem('videorecback-home-scroll', String(window.scrollY));
+    sessionStorage.setItem('videorecback-home-scroll', JSON.stringify({
+      top: window.scrollY,
+      videoId: link.dataset.homeVideo,
+      section: link.closest('section')?.getAttribute('aria-labelledby'),
+    }));
   } catch {}
 });
 
 try {
   if (sessionStorage.getItem('videorecback-returning-from-player')) {
-    window.scrollTo(0, Number(sessionStorage.getItem('videorecback-home-scroll') || 0));
     sessionStorage.removeItem('videorecback-returning-from-player');
+    const state = JSON.parse(sessionStorage.getItem('videorecback-home-scroll') || 'null');
+    if (state) window.VideoRecBackLoading.whenReady(() => {
+      window.scrollTo(0, Number(state.top ?? state));
+      const section = document.getElementById(state.section)?.closest('section') || document;
+      const link = [...section.querySelectorAll('[data-home-video]')].find(item => item.dataset.homeVideo === state.videoId);
+      link?.focus({ preventScroll: true });
+    });
   }
 } catch {}
 
@@ -189,7 +197,7 @@ const pollScan = async () => {
     const response = await fetch('/scan/status', { cache: 'no-store' });
     if (!response.ok) return;
     const state = await response.json();
-    if (wasScanning && !state.scanning) homeRefreshPending = true;
+    if (wasScanning && !state.scanning && (!state.error || state.partial)) homeRefreshPending = true;
     if (homeRefreshPending && !document.querySelector('.home-player-shell.player-open')) {
       saveHomeRandom();
       try { sessionStorage.setItem(homePreserveRandomKey, '1'); } catch {}
@@ -197,10 +205,10 @@ const pollScan = async () => {
       return;
     }
     wasScanning = state.scanning;
-    window.dispatchEvent(new CustomEvent("videorecback:scan-state", { detail: { scanning: wasScanning } }));
+    window.dispatchEvent(new CustomEvent("videorecback:scan-state", { detail: { scanning: wasScanning, error: state.error } }));
     scanButton.disabled = state.scanning;
     scanButton.textContent = state.scanning ? '正在更新' : '更新影像库';
-    scanStatus.textContent = state.indexing ? '正在扫描' : state.processing_media ? `正在准备 ${state.pending_media} 个封面` : '扫描空闲';
+    scanStatus.textContent = state.indexing ? '正在扫描' : state.processing_media ? `正在准备 ${state.pending_media} 个封面` : state.error ? '扫描未完成' : '扫描空闲';
   } catch {}
 };
 

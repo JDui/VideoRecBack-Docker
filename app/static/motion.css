@@ -4,9 +4,9 @@
   --ease-layout: cubic-bezier(.22, .8, .25, 1);
   --ease-smooth: var(--ease-layout);
   --ease-snap: var(--ease-enter);
-  --motion-fast: 160ms;
-  --motion-med: 280ms;
-  --motion-slow: 380ms;
+  --motion-fast: 140ms;
+  --motion-med: 220ms;
+  --motion-slow: 320ms;
 }
 .player-shell.is-closing { opacity: 1; }
 .glass-interactive { transition-timing-function: var(--ease-enter); }
@@ -15,14 +15,14 @@
 /* Native discrete transitions retain the visual layer while focus closes immediately. */
 .video-context-menu, .video-action-status, .thumbnail-errors-dialog {
   opacity: 0;
-  transform: translateY(6px) scale(.98);
+  transform: translateY(4px);
   transition: opacity 160ms var(--ease-exit), transform 160ms var(--ease-exit),
     display 160ms allow-discrete, overlay 160ms allow-discrete;
 }
 .video-context-menu:not([hidden]), .video-action-status:not([hidden]), .thumbnail-errors-dialog[open] {
   opacity: 1;
   transform: none;
-  transition-duration: 220ms;
+  transition-duration: 200ms;
   transition-timing-function: var(--ease-enter);
 }
 .thumbnail-errors-dialog::backdrop {
@@ -31,7 +31,7 @@
 }
 .thumbnail-errors-dialog[open]::backdrop { background: rgba(55,65,85,.2); }
 @starting-style {
-  .video-context-menu:not([hidden]), .video-action-status:not([hidden]), .thumbnail-errors-dialog[open] { opacity: 0; transform: translateY(6px) scale(.98); }
+  .video-context-menu:not([hidden]), .video-action-status:not([hidden]), .thumbnail-errors-dialog[open] { opacity: 0; transform: translateY(4px); }
   .thumbnail-errors-dialog[open]::backdrop { background: rgba(55,65,85,0); }
 }
 
@@ -51,7 +51,7 @@
   :is(.filter-menu, .quality-menu)[open]::details-content { content-visibility: visible; }
   .filter-menu .filterbar, .quality-menu .quality-menu-panel {
     opacity: 0;
-    transform: translateY(-6px) scale(.98);
+    transform: translateY(-4px);
     transform-origin: top right;
     transition: opacity 180ms var(--ease-exit), transform 180ms var(--ease-exit);
     pointer-events: none;
@@ -60,13 +60,13 @@
   .filter-menu[open] .filterbar, .quality-menu[open] .quality-menu-panel {
     opacity: 1;
     transform: none;
-    transition-duration: 240ms;
+    transition-duration: 200ms;
     transition-timing-function: var(--ease-enter);
     pointer-events: auto;
     animation: none;
   }
   @starting-style {
-    .filter-menu[open] .filterbar, .quality-menu[open] .quality-menu-panel { opacity: 0; transform: translateY(-6px) scale(.98); }
+    .filter-menu[open] .filterbar, .quality-menu[open] .quality-menu-panel { opacity: 0; transform: translateY(-4px); }
   }
 }
 @media (prefers-reduced-motion: reduce) {

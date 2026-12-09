@@ -149,7 +149,11 @@ def test_player_settings_group_metadata_without_sequence_navigation(archive_app)
     menu = re.search(r'<details[^>]+data-player-settings-menu>(.*?)</details>', page, re.S).group(1)
     assert '文件修改日期' in menu
     assert '所属目录' in menu and '旅行/东京' in menu
-    assert 'href="/video/2"' in menu
+    detail = urlsplit(unescape(re.search(r'href="([^"]+)"', menu).group(1)))
+    assert detail.path == '/video/2'
+    return_to_player = urlsplit(parse_qs(detail.query)['return'][0])
+    assert return_to_player.path == '/video/2/play'
+    assert parse_qs(return_to_player.query)['return'] == ['/library?view=favorites#timeline-video-2']
     assert 'player-sequence' not in page
     assert 'data-player-neighbor' not in page
     assert 'data-player-archive-info' not in page

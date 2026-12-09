@@ -1,8 +1,8 @@
 {% from '_icons.html' import icon %}
 <button class="pane-resizer" type="button" aria-label="调整播放器宽度，左右方向键调整" aria-valuemin="25" aria-valuemax="75" aria-valuenow="67" role="separator" aria-orientation="vertical" data-resizer></button>
-<aside class="preview-pane" data-inline-player>
+<aside class="preview-pane" data-inline-player aria-labelledby="inline-player-title">
   <div class="inline-player-head">
-    <div class="inline-player-heading"><strong data-inline-player-title></strong><div class="inline-player-metadata" data-inline-player-metadata></div></div>
+    <div class="inline-player-heading"><strong id="inline-player-title" data-inline-player-title></strong><div class="inline-player-metadata" data-inline-player-metadata></div></div>
     <div class="inline-player-actions">
       <div class="inline-media-actions" data-inline-media-actions></div>
       <button class="nav-button secondary favorite-toggle" type="button" data-inline-favorite hidden aria-pressed="false">{{ icon('sparkle') }}<span data-favorite-label>收藏</span></button>

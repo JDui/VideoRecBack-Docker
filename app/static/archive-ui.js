@@ -1,9 +1,20 @@
 (() => {
+  const syncMenu = menu => {
+    if (!menu.matches?.('.filter-menu, .quality-menu')) return;
+    const panel = menu.querySelector('.filterbar, .quality-menu-panel');
+    if (panel) panel.inert = !menu.open;
+  };
+  document.querySelectorAll('.filter-menu, .quality-menu').forEach(syncMenu);
+  document.addEventListener('toggle', event => syncMenu(event.target), true);
+
   const playerDisclosures = [...document.querySelectorAll('.player-disclosure')];
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || !(event.target instanceof Element) || event.target.closest('.quality-menu')) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || !(event.target instanceof Element) || event.target.closest('.quality-menu')) return;
     const current = event.target.closest('.player-disclosure[open]') || playerDisclosures.find(item => item.open);
-    if (!current) return;
+    if (!current) {
+      if (window.frameElement && window.parent.VideoRecBackPlayer?.closeFromFrame(window.frameElement, document)) event.preventDefault();
+      return;
+    }
     event.preventDefault();
     current.open = false;
     const trigger = current.matches('[data-playback-settings]') ? document.querySelector('[data-playback-toggle]') : current.querySelector('summary');
@@ -11,6 +22,31 @@
   });
   const filterForm = document.querySelector('[data-library-filters]');
   if (filterForm) {
+    const menu = filterForm.closest('details');
+    const toolbar = menu.closest('.library-topbar');
+    const trigger = menu.querySelector('summary');
+    const layoutFilter = () => {
+      if (!menu.open) return;
+      const viewport = window.visualViewport;
+      const top = (viewport?.offsetTop ?? 0) + 12;
+      const bottom = top + (viewport?.height ?? window.innerHeight) - 24;
+      const available = Math.max(0, bottom - top);
+      const containingBlock = filterForm.offsetParent?.getBoundingClientRect();
+      if (!containingBlock) return;
+      const preferred = toolbar.getBoundingClientRect().bottom + 8;
+      const panelTop = Math.max(top, Math.min(preferred, bottom - Math.min(320, available)));
+      filterForm.style.setProperty('--filter-top', `${panelTop - containingBlock.top}px`);
+      filterForm.style.setProperty('--filter-height', `${bottom - panelTop}px`);
+    };
+    menu.addEventListener('toggle', layoutFilter);
+    window.addEventListener('resize', layoutFilter, { passive: true });
+    window.visualViewport?.addEventListener('resize', layoutFilter, { passive: true });
+    window.visualViewport?.addEventListener('scroll', layoutFilter, { passive: true });
+    new ResizeObserver(layoutFilter).observe(toolbar);
+    filterForm.querySelector('[data-filter-close]').addEventListener('click', () => {
+      menu.open = false;
+      trigger.focus({ preventScroll: true });
+    });
     const from = filterForm.elements.date_from;
     const to = filterForm.elements.date_to;
     const error = filterForm.querySelector('[data-date-error]');

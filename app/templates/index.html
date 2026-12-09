@@ -53,51 +53,57 @@
       <details class="filter-menu">
         <summary>筛选{% if filter_count %} · {{ filter_count }}{% endif %}</summary>
         <form class="filterbar" method="get" action="/" data-library-filters>
-          {% if filters.q %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
-          <input type="hidden" name="view" value="{{ filters.view }}">
-          {% if filters.view == "folders" and filters.folder %}<input type="hidden" name="folder" value="{{ filters.folder }}">{% endif %}
-          {% if filters.view == "calendar" %}<input type="hidden" name="calendar_zoom" value="{{ filters.calendar_zoom }}">{% endif %}
-          {% if filters.view == "calendar" and filters.calendar_year %}<input type="hidden" name="calendar_year" value="{{ filters.calendar_year }}">{% endif %}
-          {% if filters.view == "calendar" and filters.calendar_month %}<input type="hidden" name="calendar_month" value="{{ filters.calendar_month }}">{% endif %}
-          <label>
-            视频类型
-            <select name="type">
-              <option value="all" {% if filters.type == 'all' %}selected{% endif %}>全部</option>
-              <option value="flat" {% if filters.type == 'flat' %}selected{% endif %}>平面</option>
-              <option value="panorama" {% if filters.type == 'panorama' %}selected{% endif %}>全景</option>
-            </select>
-          </label>
-          <label>
-            视频时长
-            <select name="duration">
-              <option value="all" {% if filters.duration == 'all' %}selected{% endif %}>任意时长</option>
-              <option value="short" {% if filters.duration == 'short' %}selected{% endif %}>短于 1 分钟</option>
-              <option value="medium" {% if filters.duration == 'medium' %}selected{% endif %}>1 到 10 分钟</option>
-              <option value="long" {% if filters.duration == 'long' %}selected{% endif %}>长于 10 分钟</option>
-            </select>
-          </label>
-          <label>
-            宽高比
-            <select name="aspect">
-              <option value="all" {% if filters.aspect == 'all' %}selected{% endif %}>全部</option>
-              <option value="wide" {% if filters.aspect == 'wide' %}selected{% endif %}>横向</option>
-              <option value="vertical" {% if filters.aspect == 'vertical' %}selected{% endif %}>竖向</option>
-              <option value="square" {% if filters.aspect == 'square' %}selected{% endif %}>方形</option>
-            </select>
-          </label>
-          <label>
-            开始日期
-            <input name="date_from" type="date" value="{{ filters.date_from }}">
-          </label>
-          <label>
-            结束日期
-            <input name="date_to" type="date" value="{{ filters.date_to }}">
-          </label>
-          <p class="filter-date-note">日期按文件修改时间归档 · {{ archive_timezone }}</p>
-          <p class="filter-error" data-date-error role="alert" hidden>开始日期不能晚于结束日期。</p>
-          {% if filters.view == 'timeline' %}<label class="card-info-control"><input type="checkbox" data-card-info checked>悬停显示名称与目录</label>{% endif %}
-          {% if filters.view == 'timeline' and (filters.q or filter_count) %}<p class="filter-result-status" role="status">当前{% if filters.q %}搜索“{{ filters.q }}”{% endif %}{% if filter_count %} · {{ filter_count }} 项筛选{% endif %} · {{ stats.total }} 个结果</p>{% endif %}
-          <div class="filter-actions"><button type="submit">应用</button><a href="{{ clear_filters_url }}">清空搜索与筛选</a></div>
+          <div class="filter-fields">
+            {% if filters.q %}<input type="hidden" name="q" value="{{ filters.q }}">{% endif %}
+            <input type="hidden" name="view" value="{{ filters.view }}">
+            {% if filters.view == "folders" and filters.folder %}<input type="hidden" name="folder" value="{{ filters.folder }}">{% endif %}
+            {% if filters.view == "calendar" %}<input type="hidden" name="calendar_zoom" value="{{ filters.calendar_zoom }}">{% endif %}
+            {% if filters.view == "calendar" and filters.calendar_year %}<input type="hidden" name="calendar_year" value="{{ filters.calendar_year }}">{% endif %}
+            {% if filters.view == "calendar" and filters.calendar_month %}<input type="hidden" name="calendar_month" value="{{ filters.calendar_month }}">{% endif %}
+            <label>
+              视频类型
+              <select name="type">
+                <option value="all" {% if filters.type == 'all' %}selected{% endif %}>全部</option>
+                <option value="flat" {% if filters.type == 'flat' %}selected{% endif %}>平面</option>
+                <option value="panorama" {% if filters.type == 'panorama' %}selected{% endif %}>全景</option>
+              </select>
+            </label>
+            <label>
+              视频时长
+              <select name="duration">
+                <option value="all" {% if filters.duration == 'all' %}selected{% endif %}>任意时长</option>
+                <option value="short" {% if filters.duration == 'short' %}selected{% endif %}>短于 1 分钟</option>
+                <option value="medium" {% if filters.duration == 'medium' %}selected{% endif %}>1 到 10 分钟</option>
+                <option value="long" {% if filters.duration == 'long' %}selected{% endif %}>长于 10 分钟</option>
+              </select>
+            </label>
+            <label>
+              宽高比
+              <select name="aspect">
+                <option value="all" {% if filters.aspect == 'all' %}selected{% endif %}>全部</option>
+                <option value="wide" {% if filters.aspect == 'wide' %}selected{% endif %}>横向</option>
+                <option value="vertical" {% if filters.aspect == 'vertical' %}selected{% endif %}>竖向</option>
+                <option value="square" {% if filters.aspect == 'square' %}selected{% endif %}>方形</option>
+              </select>
+            </label>
+            <label>
+              开始日期
+              <input name="date_from" type="date" value="{{ filters.date_from }}">
+            </label>
+            <label>
+              结束日期
+              <input name="date_to" type="date" value="{{ filters.date_to }}">
+            </label>
+            <p class="filter-date-note">日期按文件修改时间归档 · {{ archive_timezone }}</p>
+            <p class="filter-error" data-date-error role="alert" hidden>开始日期不能晚于结束日期。</p>
+            {% if filters.view == 'timeline' %}<label class="card-info-control"><input type="checkbox" data-card-info checked>悬停显示名称与目录</label>{% endif %}
+            {% if filters.view == 'timeline' and (filters.q or filter_count) %}<p class="filter-result-status" role="status">当前{% if filters.q %}搜索“{{ filters.q }}”{% endif %}{% if filter_count %} · {{ filter_count }} 项筛选{% endif %} · {{ stats.total }} 个结果</p>{% endif %}
+          </div>
+          <div class="filter-actions">
+            <button type="submit">应用</button>
+            <a href="{{ clear_filters_url }}">清空搜索与筛选</a>
+            <button type="button" class="filter-close" data-filter-close aria-label="关闭筛选">{{ icon('close') }}</button>
+          </div>
         </form>
       </details>
       {% if filters.view == 'timeline' and videos %}
@@ -109,15 +115,11 @@
       {% if filters.view != 'timeline' %}<header class="library-context">
         <h1>{{ {'timeline': '时间线', 'folders': '文件夹', 'calendar': '日历', 'favorites': '收藏', 'memories': '那年今日'}[filters.view] }}{% if filters.view == 'folders' %} / {{ filters.folder or '全部文件' }}{% elif filters.view == 'calendar' %} / {{ (filters.calendar_year ~ '年') if filters.calendar_year else '全部年份' }}{% if filters.calendar_month %} / {{ filters.calendar_month }}月{% endif %}{% endif %}</h1>
         {% if filters.q or filter_count %}<p>当前{% if filters.q %}搜索“{{ filters.q }}”{% endif %}{% if filter_count %} · {{ filter_count }} 项筛选{% endif %} · {{ stats.total }} 个结果 <a href="{{ clear_filters_url }}">清空</a></p>{% endif %}
+        {% if filters.view == 'favorites' and videos and not (filters.q or filter_count) %}<p>{{ videos|length }} 个视频</p>{% endif %}
       </header>{% endif %}
-      {% if filters.view == 'memories' %}<header class="asset-section-head"><h2>那年今日</h2><span>重温往年同一天的记录</span></header>{% endif %}
       {% if videos %}
         {% if filters.view == "favorites" %}
           <section class="favorites-view">
-            <header class="asset-section-head">
-              <h2>收藏</h2>
-              <span>{{ videos|length }} 个视频</span>
-            </header>
             <div class="asset-grid">
               {% for video in videos %}{{ asset_card(video, False, True) }}{% endfor %}
             </div>
@@ -212,9 +214,9 @@
   {% endif %}
 {% endblock %}
 {% block scripts %}
-  <script type="application/x-vbr-script" data-page-script src="/static/app.js?v=2.7.11&amp;revision=6"></script>
+  <script type="application/x-vbr-script" data-page-script src="/static/app.js?v=2.7.11&amp;revision=9"></script>
   {% if filters.view == 'timeline' %}
     <script type="application/x-vbr-script" data-page-script src="/static/timeline-density.js?v=4"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/timeline.js?v=18&amp;revision=9"></script>
+    <script type="application/x-vbr-script" data-page-script src="/static/timeline.js?v=18&amp;revision=10"></script>
   {% endif %}
 {% endblock %}

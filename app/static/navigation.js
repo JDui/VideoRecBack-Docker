@@ -8,6 +8,11 @@
     await window.VideoRecBackMotion?.leave();
     location[options.replace ? 'replace' : 'assign'](target);
   };
+  navigate.withReturn = target => {
+    const url = new URL(target, location.href);
+    url.searchParams.set('return', location.pathname + location.search + location.hash);
+    return navigate(url.href);
+  };
   window.VideoRecBackNavigate = navigate;
   document.addEventListener('click', event => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
@@ -18,6 +23,9 @@
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
     event.preventDefault();
     if (url.href === location.href) return;
+    if (link.hasAttribute('data-restore-source')) {
+      try { sessionStorage.setItem('videorecback-returning-from-player', '1'); } catch {}
+    }
     link.setAttribute('aria-busy', 'true');
     navigate(url.href);
   });

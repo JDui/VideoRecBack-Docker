@@ -135,7 +135,6 @@ const fullscreenToggle = document.querySelector("[data-fullscreen-toggle]");
 const playerPoster = document.querySelector("[data-player-poster]");
 const favoriteToggle = document.querySelector("[data-favorite-toggle]");
 const favoriteLabel = document.querySelector("[data-favorite-label]");
-const RETURN_STATE_KEY = "videorecback-return-state";
 const RETURNING_FROM_PLAYER_KEY = "videorecback-returning-from-player";
 const playerFeedback = document.querySelector("[data-player-feedback]");
 let feedbackTimer = null;
@@ -783,20 +782,22 @@ if (video) {
       // The format check and first segment each get their own bounded wait.
       watchPlaybackStartup(quality, resumeAt);
       startHlsHeartbeat(quality, resumeAt);
-      if (canUseNativeHls() && !(activeTranscodeInfo?.hdr && canUseHdrMse())) {
+      const useHlsJs = activeTranscodeInfo?.hdr ? canUseHdrMse() : window.Hls?.isSupported();
+      if (!useHlsJs && canUseNativeHls()) {
         destroyHls();
         video.src = url;
         video.load();
         requestCurrentPlayback();
         return;
       }
-      if (window.Hls?.isSupported()) {
+      if (useHlsJs) {
         hlsPlayer = new window.Hls({
           backBufferLength: 90,
           fragLoadingMaxRetry: 8,
           fragLoadingRetryDelay: 650,
           levelLoadingMaxRetry: 8,
           levelLoadingRetryDelay: 650,
+          manifestLoadingTimeOut: 80000,
           lowLatencyMode: false,
           manifestLoadingMaxRetry: 8,
           manifestLoadingRetryDelay: 650,
@@ -1042,29 +1043,8 @@ if (shell?.dataset.videoType === "panorama" && video) {
   });
 }
 
-const readReturnState = () => {
-  for (const storage of [sessionStorage, localStorage]) {
-    try {
-      const state = JSON.parse(storage.getItem(RETURN_STATE_KEY) || "null");
-      if (state && Date.now() - Number(state.savedAt || 0) < 24 * 60 * 60 * 1000) return state;
-    } catch {
-      storage.removeItem(RETURN_STATE_KEY);
-    }
-  }
-  return null;
-};
-
-const markReturningFromPlayer = () => {
-  for (const storage of [sessionStorage, localStorage]) {
-    try {
-      storage.setItem(RETURNING_FROM_PLAYER_KEY, "1");
-    } catch {}
-  }
-};
-
 const playerReturnTarget = () => {
-  const state = readReturnState();
-  const target = shell?.dataset.returnUrl || (state?.url ? state.url + (state.hash || '') : '/');
+  const target = shell?.dataset.returnUrl || '/library';
   try {
     const parsed = new URL(target, window.location.origin);
     return target.startsWith('/') && parsed.origin === window.location.origin ? target : '/library';
@@ -1074,7 +1054,9 @@ const closePlayerPage = () => {
   shell?.classList.add("is-closing");
   const target = playerReturnTarget();
 
-  markReturningFromPlayer();
+  if (shell?.dataset.returnUrl) {
+    try { sessionStorage.setItem(RETURNING_FROM_PLAYER_KEY, "1"); } catch {}
+  }
   window.VideoRecBackNavigate(target, { replace: true });
   window.setTimeout(() => {
     try {

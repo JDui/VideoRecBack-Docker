@@ -24,12 +24,15 @@
   --shadow-soft: 0 4px 16px rgba(0, 0, 0, .06);
   --ease-smooth: cubic-bezier(.2, .8, .2, 1);
   --ease-snap: cubic-bezier(.2, .8, .2, 1);
-  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", sans-serif;
+  font-family: "MiSans VF", MiSans, system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", sans-serif;
 }
 body, body.home-page, body.library-page, body.preferences-page, body.player-page {
   background: var(--page);
   isolation: isolate;
-  -webkit-font-smoothing: antialiased;
+}
+:where([lang]:lang(ja)) { font-family: "Yu Gothic UI", "Hiragino Sans", "Noto Sans CJK JP", "Noto Sans JP", sans-serif; }
+:where([lang]:lang(zh-Hant), [lang]:lang(zh-TW), [lang]:lang(zh-HK)) {
+  font-family: "MiSans TC VF", "MiSans TC", "PingFang TC", "Microsoft JhengHei UI", "Noto Sans CJK TC", sans-serif;
 }
 body::before { display: none; }
 body[data-intranet-access="local"]:not(.player-page--embed)::before { display: block; }
@@ -106,8 +109,15 @@ body :is(.quality-menu-panel, .speed-strip) button.active.glass-surface { --glas
   z-index: 0;
   border-radius: inherit;
   pointer-events: none;
+  overflow: hidden;
   --glass-fill: rgba(255, 255, 255, .6);
   transition: translate 220ms var(--ease-smooth), width 220ms var(--ease-smooth), height 220ms var(--ease-smooth), scale 160ms var(--ease-smooth);
+}
+.glass-sweep {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: linear-gradient(110deg, transparent 28%, rgba(255, 255, 255, .68) 49%, transparent 66%);
 }
 .glass-selection[hidden] { display: none; }
 .glass-track-ready > a[aria-current], .glass-track-ready > a.active, .glass-track-ready > a:hover {
@@ -294,6 +304,7 @@ body .timeline-scrub-date.glass-surface {
 .player-page--embed .player-toolbar { padding: 0; }
 .player-shell:fullscreen { background: var(--page); }
 .detail-panel { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius-panel); box-shadow: none; }
+.detail-panel h1 { font-size: clamp(1.25rem, 1.05rem + 1vw, 1.75rem); line-height: 1.35; font-weight: 600; overflow-wrap: anywhere; }
 .detail-poster { border-radius: var(--radius-card); }
 .nav-button.secondary { color: var(--text); background: rgba(255, 255, 255, .6); border-color: transparent; }
 .app-shell.player-open .timeline-gallery { grid-template-columns: minmax(0, 1fr) 68px; gap: 0 10px; }
@@ -366,6 +377,7 @@ body .timeline-scrub-date.glass-surface {
   body .player-center-action.glass-surface { background: #454b54; }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+  .glass-sweep { display: none; }
   body .glass-surface.glass-surface { background: #fff; backdrop-filter: none; -webkit-backdrop-filter: none; border-color: #85858b; }
   .ambient-background { display: none; }
   input:not([type="range"]), select, textarea, .preference-input-unit, .preference-section, .detail-panel { background: #fff; backdrop-filter: none; -webkit-backdrop-filter: none; border-color: #85858b; }

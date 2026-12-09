@@ -102,6 +102,8 @@ def create_app() -> FastAPI:
     app.state.media_task = None
     app.state.preview_thumbnail_lock = asyncio.Lock()
     app.state.manual_scan_pending = False
+    app.state.manual_scan_error = ""
+    app.state.manual_scan_partial = False
     app.state.thumbnail_refresh_pending = False
     app.state.metadata_recheck_pending = False
     app.state.hdr_recheck_status = {"status": "idle"}
@@ -257,7 +259,8 @@ def create_app() -> FastAPI:
         if is_home_request(request):
             return templates.TemplateResponse(
                 request, "home.html",
-                {"settings": settings, "home": home_content(db), "scan_running": is_scan_running(app)},
+                {"settings": settings, "home": home_content(db), "scan_running": is_scan_running(app),
+                 "scan_error": app.state.manual_scan_error},
                 headers={"Cache-Control": "no-store"},
             )
         filters = read_filters(request)
@@ -296,6 +299,7 @@ def create_app() -> FastAPI:
                 "folder_browser": build_folder_browser(all_rows, filters),
                 "calendar_model": build_calendar_model(all_rows, filters),
                 "scan_running": is_scan_running(app),
+                "scan_error": app.state.manual_scan_error,
             },
         )
 
@@ -372,6 +376,7 @@ def create_app() -> FastAPI:
                 "settings": settings,
                 "cover_preview": cover_preview,
                 "scan_running": is_scan_running(app),
+                "scan_error": app.state.manual_scan_error,
                 "thumbnail_refresh": request.query_params.get("thumbnail_refresh"),
                 "panorama_recheck": request.query_params.get("panorama_recheck"),
                 "metadata_recheck": request.query_params.get("metadata_recheck"),
@@ -441,6 +446,9 @@ def create_app() -> FastAPI:
             intranet_redirect_port=normalize_intranet_port(intranet_redirect_port),
             intranet_redirect_protocol=normalize_intranet_redirect_protocol(intranet_redirect_protocol),
         )
+        if settings.video_root != load_settings(config_dir).video_root:
+            app.state.manual_scan_error = ""
+            app.state.manual_scan_partial = False
         save_settings(config_dir, settings)
         sync_settings_to_db(db, settings)
         return RedirectResponse("/settings?saved=1", status_code=303)
@@ -579,6 +587,8 @@ def create_app() -> FastAPI:
         )
         if not busy:
             settings = load_settings(config_dir)
+            app.state.manual_scan_error = ""
+            app.state.manual_scan_partial = False
             app.state.manual_scan_pending = True
             asyncio.create_task(run_manual_scan(app, settings))
         if "application/json" in request.headers.get("accept", ""):
@@ -603,6 +613,8 @@ def create_app() -> FastAPI:
             "indexing": indexing,
             "processing_media": processing_media,
             "pending_media": pending_media,
+            "error": app.state.manual_scan_error,
+            "partial": app.state.manual_scan_partial,
         }
 
     @app.post("/scan-queue")
@@ -634,17 +646,21 @@ def create_app() -> FastAPI:
         return templates.TemplateResponse(
             request,
             "detail.html",
-            {"video": video, "settings": settings},
+            {"video": video, "settings": settings,
+             "return_url": safe_return_url(request.query_params.get("return", ""))},
         )
 
     @app.post("/video/{video_id}/type")
-    async def update_video_type(video_id: int, video_type: str = Form(...)):
+    async def update_video_type(video_id: int, video_type: str = Form(...), return_url: str = Form("")):
         if video_type not in {"flat", "panorama"}:
             raise HTTPException(status_code=400, detail="Invalid video type")
         if not await scanner.update_video_type(video_id, video_type, load_settings(config_dir)):
             raise HTTPException(status_code=404, detail="Video not found")
         LOGGER.info("Video %s type changed to %s; rebuilding only this thumbnail, no full scan.", video_id, video_type)
-        return RedirectResponse(f"/video/{video_id}", status_code=303)
+        location = f"/video/{video_id}"
+        if return_url:
+            location += "?" + urlencode({"return": safe_return_url(return_url), "saved": "1"})
+        return RedirectResponse(location, status_code=303)
 
     @app.post("/video/{video_id}/favorite")
     async def update_video_favorite(video_id: int, favorite: int = Form(...)):
@@ -894,9 +910,12 @@ def is_background_busy(app: FastAPI) -> bool:
 
 async def run_manual_scan(app: FastAPI, settings: Settings) -> None:
     try:
-        await app.state.scanner.scan(settings)
+        summary = await app.state.scanner.scan(settings)
+        app.state.manual_scan_error = summary.error
+        app.state.manual_scan_partial = bool(summary.error and summary.indexed)
     except Exception:
         LOGGER.exception("Manual scan failed.")
+        app.state.manual_scan_error = "扫描未完成。请检查视频目录及读取权限后重试。"
     finally:
         app.state.manual_scan_pending = False
 

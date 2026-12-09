@@ -28,27 +28,33 @@
       if (favorite.dataset.videoId === id) favorite.title = '收藏未能更新，请重试';
     } finally { favorite.disabled = false; }
   });
-  let savedScroll = 0;
-  let clearTimer;
+  let source = null;
   const close = async () => {
     if (await window.VideoRecBackPlayer.transition(shell, () => {
       shell.classList.remove('player-open', 'player-loading');
       document.body.classList.remove('home-player-open');
     }, true) === false) return;
-    window.scrollTo(0, savedScroll);
-    clearTimer = setTimeout(() => frame.src = 'about:blank', 0);
+    const origin = source;
+    source = null;
+    frame.src = 'about:blank';
+    window.scrollTo(0, origin?.scroll || 0);
+    const link = origin?.link.isConnected ? origin.link : [...(origin?.section || content).querySelectorAll('[data-home-video]')]
+      .find(item => item.dataset.homeVideo === origin?.link.dataset.homeVideo);
+    (link || content.querySelector('.home-more'))?.focus({ preventScroll: true });
     window.dispatchEvent(new CustomEvent('videorecback:player-closed'));
   };
   document.addEventListener('click', event => {
     const link = event.target.closest('[data-home-video]');
     if (!link || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!window.VideoRecBackPlayer.isWide()) return;
     event.preventDefault();
-    clearTimeout(clearTimer);
+    if (!window.VideoRecBackPlayer.isWide()) {
+      window.VideoRecBackNavigate.withReturn(link.href);
+      return;
+    }
     const wasOpen = shell.classList.contains('player-open');
     const card = link.closest('.home-video');
     const cardOffset = card.getBoundingClientRect().top - content.getBoundingClientRect().top;
-    if (!wasOpen) savedScroll = window.scrollY;
+    if (!wasOpen) source = { link, section: link.closest('section'), scroll: window.scrollY };
     title.textContent = link.closest('.home-video').querySelector('.home-video-title').textContent;
     settings.href = `/video/${link.dataset.homeVideo}`;
     settings.hidden = false;
@@ -56,7 +62,10 @@
     favorite.dataset.videoId = link.dataset.homeVideo;
     favorite.removeAttribute('title');
     renderFavorite(card.dataset.favoriteState === '1');
-    shell.classList.add('player-loading');
+    const url = new URL(link.href);
+    url.searchParams.set('embed', '1');
+    const switching = frame.getAttribute('src') !== url.href;
+    if (switching) shell.classList.add('player-loading');
     window.VideoRecBackPlayer.transition(shell, () => {
       shell.classList.add('player-open');
       document.body.classList.add('home-player-open');
@@ -65,10 +74,12 @@
         content.scrollTop = card.getBoundingClientRect().top - content.getBoundingClientRect().top - cardOffset;
       }
     });
-    const url = new URL(link.href);
-    url.searchParams.set('embed', '1');
-    frame.src = url.href;
+    if (switching) frame.src = url.href;
+  });
+  settings.addEventListener('click', event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    window.VideoRecBackNavigate.withReturn(settings.href);
   });
   shell.querySelector('[data-close-player]').addEventListener('click', close);
-  window.addEventListener('resize', () => { if (shell.classList.contains('player-open') && !window.VideoRecBackPlayer.isWide()) close(); });
 })();

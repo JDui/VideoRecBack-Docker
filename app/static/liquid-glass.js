@@ -20,14 +20,30 @@
     const selection = document.createElement("span");
     selection.className = "glass-selection";
     selection.setAttribute("aria-hidden", "true");
+    const highlight = document.createElement("span");
+    highlight.className = "glass-sweep";
+    selection.append(highlight);
     container.append(selection);
     container.classList.add("glass-track");
     register(container);
     register(selection);
     let pendingLink = null;
+    let sweep;
+    const reflectSelection = () => {
+      if (motion.matches || document.hidden) return;
+      sweep?.cancel();
+      sweep = animate(highlight, [
+        { opacity: 0, transform: "translateX(-70%)" },
+        { opacity: .8, offset: .45 },
+        { opacity: 0, transform: "translateX(70%)" },
+      ], 280);
+    };
     window.addEventListener("videorecback:navigate", event => {
       pendingLink = links.find(link => link.href === event.detail.url) || null;
-      if (pendingLink) move(pendingLink);
+      if (pendingLink) {
+        move(pendingLink);
+        reflectSelection();
+      }
     });
     window.addEventListener("pageshow", () => { pendingLink = null; });
     const selected = () => pendingLink || links.find(link => link.hasAttribute("aria-current") || link.classList.contains("active"));
@@ -47,6 +63,7 @@
       link.addEventListener("pointerenter", () => { if (matchMedia("(hover: hover)").matches) move(link); });
       link.addEventListener("focus", () => move(link));
       link.addEventListener("pointerdown", () => move(link));
+      if (link.getAttribute("href").startsWith("#")) link.addEventListener("click", reflectSelection);
     });
     container.addEventListener("pointerleave", () => move(selected()));
     container.addEventListener("focusout", event => { if (!container.contains(event.relatedTarget)) move(selected()); });
@@ -94,10 +111,11 @@
     let menuAnimation;
     let closing = false;
     const transition = reverse => {
+      panel.inert = reverse;
       const current = getComputedStyle(panel);
-      const from = menuAnimation?.playState === "running" ? { opacity: current.opacity, transform: current.transform } : { opacity: reverse ? 1 : 0, transform: reverse ? "none" : "translateY(-4px) scale(.985)" };
+      const from = menuAnimation?.playState === "running" ? { opacity: current.opacity, transform: current.transform } : { opacity: reverse ? 1 : 0, transform: reverse ? "none" : "translateY(-4px)" };
       menuAnimation?.cancel();
-      return animate(panel, [from, { opacity: reverse ? 0 : 1, transform: reverse ? "translateY(-4px) scale(.985)" : "none" }], reverse ? 140 : 200);
+      return animate(panel, [from, { opacity: reverse ? 0 : 1, transform: reverse ? "translateY(-4px)" : "none" }], reverse ? 140 : 200);
     };
     details.addEventListener("toggle", () => {
       if (!details.open) { menuAnimation?.cancel(); menuAnimation = null; closing = false; return; }

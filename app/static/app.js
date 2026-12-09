@@ -13,10 +13,10 @@ const favoriteContextMenu = window.VideoRecBackActions.createMenu("data-favorite
 const RETURN_STATE_KEY = "videorecback-return-state";
 const RETURNING_FROM_PLAYER_KEY = "videorecback-returning-from-player";
 const TIMELINE_POSITION_KEY = "videorecback-timeline-position";
-let inlineFrameClearTimer = null;
 let restoredReturnState = null;
 let pendingReturnPosition = null;
 let inlinePlayerCard = null;
+let inlinePlayerSource = null;
 
 const timelineCache = (() => {
   try {
@@ -30,28 +30,31 @@ const currentTimelineSection = () => {
   return timelineRoot?.dataset.currentPage || document.querySelector("[data-timeline-point]")?.id || "";
 };
 
-const capturePanePosition = () => {
-  const sectionId = currentTimelineSection();
+const anchorElement = card => card?.closest(".timeline-video, .asset-item") || card;
+const capturePanePosition = (preferredCard = null) => {
+  const gallery = timelineRoot?.hasAttribute("data-timeline-gallery");
+  const preferredSection = gallery && preferredCard?.closest(".timeline-video");
+  const sectionId = preferredSection?.id || currentTimelineSection();
   const section = sectionId ? document.getElementById(sectionId) : null;
   const paneRect = libraryPane?.getBoundingClientRect();
   const sectionOffset = section && paneRect ? section.getBoundingClientRect().top - paneRect.top : 0;
   const visible = card => {
     if (!card || !paneRect) return false;
-    const bounds = card.getBoundingClientRect();
+    const bounds = anchorElement(card).getBoundingClientRect();
     return bounds.bottom > paneRect.top && bounds.top < paneRect.bottom;
   };
   // The gallery already tracks its visible row; reuse it when saving position.
-  const currentCard = timelineRoot?.hasAttribute("data-timeline-gallery")
+  const currentCard = gallery
     ? section?.querySelector('.asset-card[data-video-id]') : null;
-  const anchor = visible(currentCard) ? currentCard : paneRect &&
+  const anchor = visible(preferredCard) ? preferredCard : visible(currentCard) ? currentCard : paneRect &&
     [...libraryPane.querySelectorAll('.asset-card[data-video-id]')].find(visible);
   return {
     scrollTop: libraryPane?.scrollTop || 0,
     sectionId,
     sectionOffset,
     videoId: anchor?.dataset.videoId,
-    videoOffset: anchor ? anchor.getBoundingClientRect().top - paneRect.top : 0,
-    ...(timelineRoot?.hasAttribute("data-timeline-gallery") ? { timelineDate: section?.dataset.galleryDate || "" } : {}),
+    videoOffset: anchor ? anchorElement(anchor).getBoundingClientRect().top - paneRect.top : 0,
+    ...(gallery ? { timelineDate: section?.dataset.galleryDate || "" } : {}),
   };
 };
 
@@ -62,7 +65,7 @@ const restorePanePosition = (position) => {
   const anchor = position.videoId && [...libraryPane.querySelectorAll('.asset-card[data-video-id]')]
     .find(card => card.dataset.videoId === String(position.videoId));
   if (anchor) {
-    libraryPane.scrollTop += anchor.getBoundingClientRect().top - libraryPane.getBoundingClientRect().top - Number(position.videoOffset || 0);
+    libraryPane.scrollTop += anchorElement(anchor).getBoundingClientRect().top - libraryPane.getBoundingClientRect().top - Number(position.videoOffset || 0);
   } else if (!section) {
     libraryPane.scrollTop = Number(position.scrollTop || 0);
   } else {
@@ -73,7 +76,16 @@ const restorePanePosition = (position) => {
   window.dispatchEvent(new CustomEvent("videorecback:timeline-layout"));
 };
 
-const saveReturnState = (position = capturePanePosition()) => {
+const focusSourceCard = (videoId) => {
+  if (!videoId || !libraryPane) return;
+  window.VideoRecBackLoading.whenReady(() => {
+    const card = [...libraryPane.querySelectorAll('.asset-card[data-video-id]')]
+      .find(item => item.dataset.videoId === videoId);
+    (card || document.querySelector('#library-query'))?.focus({ preventScroll: true });
+  });
+};
+
+const saveReturnState = (position, card) => {
   const state = {
     url: `${window.location.pathname}${window.location.search}`,
     hash: window.location.hash,
@@ -81,24 +93,21 @@ const saveReturnState = (position = capturePanePosition()) => {
     view: new URLSearchParams(window.location.search).get("view") || "timeline",
     activeSection: position.sectionId,
     sectionOffset: position.sectionOffset,
+    videoId: position.videoId,
+    videoOffset: position.videoOffset,
+    focusVideoId: card?.dataset.videoId,
     timelineDate: position.timelineDate,
     savedAt: Date.now(),
   };
-  const value = JSON.stringify(state);
-  sessionStorage.setItem(RETURN_STATE_KEY, value);
-  localStorage.setItem(RETURN_STATE_KEY, value);
+  try { sessionStorage.setItem(RETURN_STATE_KEY, JSON.stringify(state)); } catch {}
   return state;
 };
 
 const readReturnState = () => {
-  for (const storage of [sessionStorage, localStorage]) {
-    try {
-      const state = JSON.parse(storage.getItem(RETURN_STATE_KEY) || "null");
-      if (state && Date.now() - Number(state.savedAt || 0) < 24 * 60 * 60 * 1000) return state;
-    } catch {
-      storage.removeItem(RETURN_STATE_KEY);
-    }
-  }
+  try {
+    const state = JSON.parse(sessionStorage.getItem(RETURN_STATE_KEY) || "null");
+    if (state && Date.now() - Number(state.savedAt || 0) < 24 * 60 * 60 * 1000) return state;
+  } catch {}
   return null;
 };
 
@@ -144,14 +153,11 @@ const isBackForwardNavigation = () => {
 };
 
 const consumeReturningFromPlayer = () => {
-  let returning = false;
-  for (const storage of [sessionStorage, localStorage]) {
-    try {
-      if (storage.getItem(RETURNING_FROM_PLAYER_KEY) === "1") returning = true;
-      storage.removeItem(RETURNING_FROM_PLAYER_KEY);
-    } catch {}
-  }
-  return returning;
+  try {
+    const returning = sessionStorage.getItem(RETURNING_FROM_PLAYER_KEY) === "1";
+    sessionStorage.removeItem(RETURNING_FROM_PLAYER_KEY);
+    return returning;
+  } catch { return false; }
 };
 
 const restoreReturnState = () => {
@@ -166,10 +172,12 @@ const restoreReturnState = () => {
   restoredReturnState = state;
   const top = Number(state.scrollTop || 0);
   libraryPane.scrollTop = top;
-  window.requestAnimationFrame(() => {
-    libraryPane.scrollTop = top;
-    window.dispatchEvent(new CustomEvent("videorecback:timeline-layout"));
-  });
+  if (!timelineRoot?.hasAttribute("data-timeline-gallery")) {
+    window.requestAnimationFrame(() => {
+      restorePanePosition(state);
+      focusSourceCard(state.focusVideoId);
+    });
+  }
 };
 
 restoreReturnState();
@@ -258,7 +266,10 @@ const openFavoriteContextMenu = (card, eventOrPoint, origin = card) => {
     label: "跳转到时间线位置", icon: "timeline",
     onSelect: () => window.VideoRecBackNavigate(card.dataset.timelineUrl || "/?view=timeline"),
   });
-  items.push({ label: "视频设置", icon: "settings", onSelect: () => window.VideoRecBackNavigate(card.dataset.settingsUrl) });
+  items.push({ label: "视频设置", icon: "settings", onSelect: () => {
+    saveReturnState(capturePanePosition(card), card);
+    window.VideoRecBackNavigate.withReturn(card.dataset.settingsUrl);
+  } });
   if (card.closest(".timeline-video")) {
     const state = window.VideoRecBackActions.participationFor(card);
     if (!state.exclude_random || !state.exclude_memories) items.push({
@@ -334,12 +345,6 @@ const playerUrlForCard = (card) => {
   return url.toString();
 };
 
-const playerPageUrlForCard = (card) => {
-  const url = new URL(card.href, window.location.origin);
-  url.searchParams.set("return", `${window.location.pathname}${window.location.search}${window.location.hash}`);
-  return url.toString();
-};
-
 const isWideViewport = () => window.VideoRecBackPlayer.isWide();
 
 const titleForCard = (card) => card.getAttribute("aria-label")?.replace(/^播放\s*/, "") || "";
@@ -353,53 +358,50 @@ const setPlayerTargetCard = (card) => {
 
 const openInlinePlayer = (card, panePosition) => {
   if (!shell || !frame) return;
-  if (inlineFrameClearTimer) window.clearTimeout(inlineFrameClearTimer);
+  inlinePlayerSource ??= { position: panePosition, card };
   inlinePlayerCard = card;
-  const anchorPosition = {
-    ...panePosition,
-    videoId: card.dataset.videoId,
-    videoOffset: card.getBoundingClientRect().top - libraryPane.getBoundingClientRect().top,
-  };
+  const url = playerUrlForCard(card);
+  const switching = frame.getAttribute("src") !== url;
   setPlayerTargetCard(card);
-  shell.classList.add("player-loading");
+  if (switching) shell.classList.add("player-loading");
   window.VideoRecBackPlayer.transition(shell, () => {
     shell.classList.add("player-open");
   });
   // The shared transition reflows the timeline before restoring the selected card.
-  restorePanePosition(anchorPosition);
-  frame.src = playerUrlForCard(card);
+  restorePanePosition(panePosition);
+  if (switching) frame.src = url;
   if (inlinePlayerTitle) inlinePlayerTitle.textContent = titleForCard(card);
   if (inlineSettings) {
     inlineSettings.href = card.dataset.settingsUrl || "#";
     inlineSettings.hidden = !card.dataset.settingsUrl;
   }
   configureFavoriteButton(inlineFavorite, card);
-  window.requestAnimationFrame(() => restorePanePosition(anchorPosition));
+  window.requestAnimationFrame(() => {
+    if (inlinePlayerCard === card) restorePanePosition(panePosition);
+  });
 };
 
 const closeInlinePlayer = async () => {
-  const panePosition = capturePanePosition();
+  const source = inlinePlayerSource;
   if (await window.VideoRecBackPlayer.transition(shell, () => shell.classList.remove("player-open", "player-loading"), true) === false) return;
-  setPlayerTargetCard(null);
-  restorePanePosition(panePosition);
-  if (frame) {
-    inlineFrameClearTimer = window.setTimeout(() => {
-      frame.src = "about:blank";
-      inlineFrameClearTimer = null;
-    }, 180);
-  }
+  inlinePlayerSource = null;
   inlinePlayerCard = null;
+  setPlayerTargetCard(null);
+  restorePanePosition(source?.position);
+  if (frame) frame.src = "about:blank";
   if (inlinePlayerTitle) inlinePlayerTitle.textContent = "";
   if (inlineSettings) inlineSettings.hidden = true;
   if (inlineFavorite) inlineFavorite.hidden = true;
   window.requestAnimationFrame(() => {
-    restorePanePosition(panePosition);
+    if (inlinePlayerSource) return;
+    restorePanePosition(source?.position);
+    focusSourceCard(source?.card.dataset.videoId);
     window.dispatchEvent(new CustomEvent("videorecback:player-closed"));
   });
 };
 
 const openPlayerPage = (card) => {
-  window.VideoRecBackNavigate(playerPageUrlForCard(card));
+  window.VideoRecBackNavigate.withReturn(card.href);
 };
 
 let longPressTimer = null;
@@ -449,21 +451,23 @@ document.addEventListener("keydown", event => {
 });
 
 document.addEventListener("pointerdown", (event) => {
-  if (!eventCard(event)) return;
-  pendingReturnPosition = capturePanePosition();
+  const card = eventCard(event);
+  if (card && event.button === 0) pendingReturnPosition = { card, position: capturePanePosition(card) };
 }, { passive: true });
 
 document.addEventListener("click", (event) => {
   const card = eventCard(event);
   if (!card) return;
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (longPressTriggered && card === longPressCard) {
     event.preventDefault();
     longPressTriggered = false;
     return;
   }
-  const panePosition = pendingReturnPosition || capturePanePosition();
+  const panePosition = event.detail > 0 && pendingReturnPosition?.card === card
+    ? pendingReturnPosition.position : capturePanePosition(card);
   pendingReturnPosition = null;
-  saveReturnState(panePosition);
+  saveReturnState(panePosition, card);
   event.preventDefault();
   if (isWideViewport() && shell && frame) openInlinePlayer(card, panePosition);
   else openPlayerPage(card);
@@ -493,9 +497,11 @@ closePlayer?.addEventListener("click", closeInlinePlayer);
 
 inlineSettings?.addEventListener("click", (event) => {
   const href = inlineSettings.getAttribute("href");
-  if (!href || href === "#") return;
+  if (!href || href === "#" || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   event.preventDefault();
-  window.VideoRecBackNavigate(href);
+  const source = inlinePlayerSource;
+  saveReturnState(source?.position || capturePanePosition(), source?.card || inlinePlayerCard);
+  window.VideoRecBackNavigate.withReturn(href);
 });
 
 if (libraryPane && shell) {
@@ -924,7 +930,3 @@ if (timelineRail && libraryPane && !timelineRoot?.hasAttribute("data-timeline-ga
     else updateTimelineCurrent();
   }
 }
-
-window.addEventListener("resize", () => {
-  if (shell?.classList.contains("player-open") && !isWideViewport()) closeInlinePlayer();
-});

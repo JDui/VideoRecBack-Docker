@@ -514,6 +514,7 @@
         if (date && (date !== cards[0]?.dataset.galleryDate || !document.getElementById(savedId))) await jump(date, "", true, true);
         const card = cardForAnchor(savedId);
         restorePanePosition(card ? { ...saved, sectionId: card.id } : saved);
+        focusSourceCard(saved.focusVideoId);
       } else if (location.hash) {
         const prefix = location.hash.match(/timeline-(\d{4}(?:-\d{2})?(?:-\d{2})?)/)?.[1];
         const date = dates.find(date => date.startsWith(prefix || "!"));

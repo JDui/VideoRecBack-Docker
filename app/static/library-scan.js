@@ -3,6 +3,19 @@
   const button = form?.querySelector("[data-scan-button]");
   const label = form?.querySelector("[data-scan-label]");
   if (!form || !button || !label) return;
+  const feedback = document.querySelector("[data-scan-feedback]");
+  const feedbackText = feedback?.querySelector("[data-scan-error]");
+  let displayedError = feedbackText?.textContent || "";
+  const showError = message => {
+    if (!feedbackText || message === displayedError) return;
+    displayedError = message;
+    feedback.hidden = !message;
+    feedbackText.textContent = message;
+  };
+  feedback?.querySelector("[data-scan-dismiss]")?.addEventListener?.("click", () => {
+    feedback.hidden = true;
+    button.focus({ preventScroll: true });
+  });
   let running = form.dataset.scanRunning === "1";
   let submitting = false;
   let polling = false;
@@ -26,8 +39,10 @@
       if (!response.ok) throw new Error("Scan status unavailable");
       const status = await response.json();
       running = Boolean(status.scanning);
-      render(running ? (status.indexing ? "建立索引中" : `处理媒体 ${Number(status.pending_media || 0)}`) : "扫描完成");
-      if (!running) window.dispatchEvent(new CustomEvent("videorecback:scan-complete"));
+      const error = status.error || "";
+      showError(error);
+      render(running ? (status.indexing ? "建立索引中" : `处理媒体 ${Number(status.pending_media || 0)}`) : error ? "重新扫描" : "扫描完成");
+      if (!running && (!error || status.partial)) window.dispatchEvent(new CustomEvent("videorecback:scan-complete"));
     } catch {
       render("更新中");
     } finally {
@@ -39,6 +54,7 @@
     event.preventDefault();
     if (submitting || running) return;
     submitting = true;
+    showError("");
     render("更新中");
     button.removeAttribute("title");
     try {
@@ -59,7 +75,9 @@
   });
   window.addEventListener("videorecback:scan-state", event => {
     running = Boolean(event.detail.scanning);
-    render();
+    const error = event.detail.error || "";
+    showError(error);
+    render(error && !running ? "重新扫描" : undefined);
     schedule();
   });
   document.addEventListener("visibilitychange", () => {

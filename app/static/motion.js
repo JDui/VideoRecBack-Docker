@@ -21,26 +21,23 @@
     departure = null;
   };
   const reveal = () => {
-    animate(document.querySelector('.page'), [{ opacity: 0, transform: 'translateY(8px)' }, { opacity: 1, transform: 'none' }], 360);
-    animate(document.querySelector('.timeline-rail-host'), [{ opacity: 0 }, { opacity: 1 }], 280);
-    [...document.querySelectorAll('.home-section, .preference-section, .detail-panel')].slice(0, 6).forEach((section, index) => {
-      animate(section, [{ opacity: .4, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], 320, 'enter', { delay: 40 + index * 25, fill: 'backwards' });
+    animate(document.querySelector('.page'), [{ opacity: .92 }, { opacity: 1 }], 160);
+    [...document.querySelectorAll('.home-section, .detail-panel')].slice(0, 4).forEach((section, index) => {
+      animate(section, [{ opacity: .85, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], 200, 'enter', { delay: index * 16, fill: 'backwards' });
     });
   };
   const leave = async () => {
     const page = document.querySelector('.page');
     if (!page || reduced.matches) return;
     const current = getComputedStyle(page);
-    const rail = document.querySelector('.timeline-rail-host');
-    if (rail) animate(rail, [{ opacity: getComputedStyle(rail).opacity }, { opacity: 0 }], 130, 'exit', { fill: 'forwards' });
-    const animation = animate(page, [{ opacity: current.opacity, transform: current.transform }, { opacity: .82, transform: 'translateY(-2px)' }], 130, 'exit', { fill: 'forwards' });
+    const animation = animate(page, [{ opacity: current.opacity }, { opacity: .86 }], 105, 'exit', { fill: 'forwards' });
     departure = animation;
     try { await animation?.finished; } catch {}
   };
   document.querySelectorAll('.preferences-nav a[href^="#"]').forEach(link => {
     link.addEventListener('click', () => {
       const section = document.getElementById(link.hash.slice(1));
-      animate(section, [{ opacity: .5, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }], 280);
+      animate(section, [{ opacity: .92 }, { opacity: 1 }], 170);
     });
   });
   window.VideoRecBackMotion = { animate, leave };

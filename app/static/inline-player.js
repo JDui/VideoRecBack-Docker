@@ -1,8 +1,37 @@
 (() => {
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
   const active = new WeakMap();
+  const overlayBackgrounds = new WeakMap();
   const playbackKeyHandlers = new WeakMap();
   let viewportFullscreen = null;
+  const isWide = () => innerWidth >= 1000 && innerHeight >= 600 && innerWidth / Math.max(innerHeight, 1) > 4 / 3;
+  const syncLayout = shell => {
+    const overlay = shell.classList.contains('player-open') && !isWide();
+    if (overlay === shell.classList.contains('player-overlay')) return;
+    const pane = shell.querySelector('[data-inline-player]');
+    shell.classList.toggle('player-overlay', overlay);
+    document.body.classList.toggle('inline-player-overlay-open', overlay);
+    document.documentElement.classList.toggle('inline-player-overlay-open', overlay);
+    if (overlay) {
+      const background = [];
+      for (let branch = pane; branch !== document.body; branch = branch.parentElement) {
+        for (const sibling of branch.parentElement.children) {
+          if (sibling === branch || sibling.inert) continue;
+          sibling.inert = true;
+          background.push(sibling);
+        }
+      }
+      overlayBackgrounds.set(shell, background);
+      pane.setAttribute('role', 'dialog');
+      pane.setAttribute('aria-modal', 'true');
+      if (!pane.contains(document.activeElement)) pane.querySelector('[data-close-player]').focus({ preventScroll: true });
+    } else {
+      overlayBackgrounds.get(shell)?.forEach(element => { element.inert = false; });
+      overlayBackgrounds.delete(shell);
+      pane.removeAttribute('role');
+      pane.removeAttribute('aria-modal');
+    }
+  };
   const releaseViewportFullscreen = (notify = true) => {
     const previous = viewportFullscreen;
     if (!previous) return;
@@ -37,35 +66,52 @@
     pane.classList.add('is-viewport-fullscreen');
     return true;
   };
-  const easing = getComputedStyle(document.documentElement).getPropertyValue("--ease-layout").trim();
+  const styles = getComputedStyle(document.documentElement);
+  const easing = name => styles.getPropertyValue(`--ease-${name}`).trim();
   const transition = async (shell, change, closing = false) => {
-    if (viewportFullscreen?.shell === shell) releaseViewportFullscreen();
-    (active.get(shell) || []).forEach(animation => animation.cancel());
+    const wasOpen = shell.classList.contains('player-open');
+    const wasClosing = shell.classList.contains('player-closing');
+    if (closing && (!wasOpen || wasClosing)) return false;
     const pane = shell.querySelector('.preview-pane');
+    const previous = active.get(shell);
+    const current = previous?.playState === 'running' ? getComputedStyle(pane) : null;
+    const from = current ? { opacity: current.opacity, transform: current.transform } : null;
+    previous?.cancel();
+    active.delete(shell);
+    shell.classList.remove('player-closing');
+    pane.inert = false;
+    if (viewportFullscreen?.shell === shell) releaseViewportFullscreen();
+    const offset = () => shell.classList.contains('player-overlay') ? 'translateY(6px)' : 'translateX(8px)';
+    let exit;
     if (closing && !motion.matches) {
-      const animation = pane.animate([{ opacity: 1, transform: 'none' }, { opacity: 0, transform: 'translateX(18px)' }], { duration: 150, easing, fill: 'forwards' });
-      active.set(shell, [animation]);
-      try { await animation.finished; } catch { return false; }
-      animation.cancel();
+      shell.classList.add('player-closing');
+      playbackKeyHandlers.get(pane.querySelector('[data-player-frame]'))?.keys.cancel();
+      pane.inert = true;
+      exit = pane.animate([from || { opacity: 1, transform: 'none' }, { opacity: 0, transform: offset() }],
+        { duration: 150, easing: easing('exit'), fill: 'forwards' });
+      active.set(shell, exit);
+      try { await exit.finished; } catch { return false; }
+      active.delete(shell);
     }
     change();
+    shell.classList.remove('player-closing');
+    syncLayout(shell);
+    pane.inert = false;
+    exit?.cancel();
     window.dispatchEvent(new CustomEvent('videorecback:timeline-layout-now'));
-    pane.getBoundingClientRect();
-    if (!motion.matches && shell.classList.contains('player-open')) {
-      const animation = pane.animate([{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'none' }], { duration: 240, easing });
-      active.set(shell, [animation]);
-    }
-    const content = shell.querySelector('.library-pane, .home-content');
-    if (content && !motion.matches) {
-      const animation = content.animate([{ opacity: .35, transform: 'translateX(-4px)' }, { opacity: 1, transform: 'none' }], { duration: 220, easing });
-      active.set(shell, [...(active.get(shell) || []), animation]);
+    if (!closing && !motion.matches && (!wasOpen || wasClosing)) {
+      const enter = pane.animate([from || { opacity: 0, transform: offset() }, { opacity: 1, transform: 'none' }],
+        { duration: 220, easing: easing('enter') });
+      active.set(shell, enter);
+      enter.finished.then(() => { if (active.get(shell) === enter) active.delete(shell); }, () => {});
     }
     return true;
   };
   motion.addEventListener('change', () => {
     if (!motion.matches) return;
     for (const shell of document.querySelectorAll('.app-shell, .home-player-shell')) {
-      (active.get(shell) || []).forEach(animation => { if (animation.playState === 'running') animation.finish(); });
+      const animation = active.get(shell);
+      if (animation?.playState === 'running') animation.finish();
     }
   });
   window.addEventListener('pagehide', () => releaseViewportFullscreen());
@@ -74,7 +120,20 @@
   window.VideoRecBackPlayer = {
     transition,
     setViewportFullscreen,
-    isWide: () => innerWidth >= 1000 && innerHeight >= 600 && innerWidth / Math.max(innerHeight, 1) > 4 / 3,
+    isWide,
+    closeFromFrame: (frame, playerDocument) => {
+      const pane = frame?.closest('.player-open [data-inline-player]');
+      if (!pane || frame.contentDocument !== playerDocument) return false;
+      if (pane.inert) return true;
+      const menu = pane.querySelector('.quality-menu[open]');
+      if (menu) {
+        menu.open = false;
+        menu.querySelector('summary')?.focus({ preventScroll: true });
+      } else {
+        pane.querySelector('[data-close-player]').click();
+      }
+      return true;
+    },
     mountHeader: (frame, playerDocument, keys) => {
       const pane = frame?.closest('[data-inline-player]');
       if (!pane || frame.contentDocument !== playerDocument) return false;
@@ -94,6 +153,7 @@
     const frame = shell.querySelector('[data-player-frame]');
     const pane = shell.querySelector('[data-inline-player]');
     if (!pane) continue;
+    window.addEventListener('resize', () => syncLayout(shell), { passive: true });
     // A new target must not retain the previous video's menus or download URLs.
     if (frame) new MutationObserver(() => {
       if (viewportFullscreen?.frame === frame) releaseViewportFullscreen();
@@ -112,17 +172,24 @@
       for (const menu of menus()) if (!menu.contains(event.target)) menu.open = false;
     });
     document.addEventListener('keydown', event => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         if (viewportFullscreen?.frame === frame) {
           event.preventDefault();
           viewportFullscreen.onExit?.('user');
           return;
         }
         const menu = menus().find(item => item.open);
-        if (menu) { menu.open = false; menu.querySelector('summary')?.focus(); }
+        if (menu) {
+          menu.open = false;
+          menu.querySelector('summary')?.focus({ preventScroll: true });
+          event.preventDefault();
+        } else if (shell.classList.contains('player-open') && pane.contains(event.target)) {
+          event.preventDefault();
+          pane.querySelector('[data-close-player]').click();
+        }
         return;
       }
-      if (shell.classList.contains('player-open')) playbackKeys()?.down(event);
+      if (shell.classList.contains('player-open') && !pane.inert) playbackKeys()?.down(event);
     });
     document.addEventListener('keyup', event => playbackKeys()?.up(event));
     window.addEventListener('blur', () => playbackKeys()?.cancel());
@@ -178,7 +245,7 @@
     });
     resizer.addEventListener('dblclick', () => { customWidth = false; update(defaultFraction()); });
     new ResizeObserver(() => {
-      if (viewportFullscreen?.shell === shell) return;
+      if (viewportFullscreen?.shell === shell || !isWide()) return;
       if (isHome && !customWidth) { update(defaultFraction()); return; }
       if (!shell.classList.contains('player-open')) return;
       const { available, minimum, maximum } = limits();
