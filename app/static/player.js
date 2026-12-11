@@ -51,7 +51,7 @@ const clearPlaybackStartup = () => {
   startupFrame = null;
 };
 
-const watchPlaybackStartup = (quality, resumeAt) => {
+const watchPlaybackStartup = (quality) => {
   clearPlaybackStartup();
   if (!playbackRequested) return;
   startupPending = true;
@@ -65,7 +65,7 @@ const watchPlaybackStartup = (quality, resumeAt) => {
       return;
     }
     clearPlaybackStartup();
-    if (quality === 'original' && fallbackOriginalToTranscode(resumeAt, true)) return;
+    if (quality === 'original' && fallbackOriginalToTranscode(getLogicalCurrentTime(), true)) return;
     blockTranscode('播放启动超时，请点击播放重试或选择其他画质。');
   };
   startupTimer = window.setTimeout(expired, timeoutMs);
@@ -103,7 +103,7 @@ const blockTranscode = message => {
   transcodeBlocked = true;
   playbackRequested = false;
   clearPlaybackStartup();
-  mediaTimeOffset = getLogicalCurrentTime();
+  pendingMediaTime = getLogicalCurrentTime();
   clearStallRecovery();
   video.pause();
   stopHlsHeartbeat(true);
@@ -197,7 +197,7 @@ const toggleFullscreen = async () => {
 };
 
 let mediaLoaded = false;
-let initialSeekTime = 0;
+let pendingMediaTime = 0;
 let seekingWithControl = false;
 let fallbackOriginalToTranscode = () => false;
 
@@ -309,7 +309,7 @@ const togglePlayback = () => {
   }
   if (video.paused && !playbackRequested) {
     playbackRequested = true;
-    watchPlaybackStartup(video.dataset.currentQuality || 'original', getLogicalCurrentTime());
+    watchPlaybackStartup(video.dataset.currentQuality || 'original');
     requestCurrentPlayback();
   } else {
     playbackRequested = false;
@@ -443,27 +443,40 @@ const getLogicalDuration = () => {
 };
 
 const getLogicalCurrentTime = () => {
-  if (!mediaLoaded) return initialSeekTime;
+  if (pendingMediaTime !== null) return pendingMediaTime;
   if (!video || !Number.isFinite(video.currentTime)) return mediaTimeOffset;
   return mediaTimeOffset + video.currentTime;
 };
 
+const isInSeekableRange = (time) => {
+  const ranges = video.seekable;
+  for (let index = 0; index < ranges.length; index++) {
+    if (ranges.start(index) <= time && time < ranges.end(index)) return true;
+  }
+  return false;
+};
+
 const setLogicalCurrentTime = (time) => {
   if (!video) return;
-  const duration = getLogicalDuration();
-  const nextTime = clamp(time, 0, Number.isFinite(duration) ? duration : time);
   const currentQuality = video.dataset.currentQuality || "original";
-  if (!mediaLoaded) {
-    initialSeekTime = nextTime;
+  // The current HLS playlist may cover only a fraction of the video.
+  const duration = currentQuality === "original" ? getLogicalDuration() : totalDuration;
+  const hasDuration = Number.isFinite(duration) && duration > 0;
+  const nextTime = hasDuration ? clamp(time, 0, duration) : Math.max(0, time);
+  if (pendingMediaTime !== null) {
+    pendingMediaTime = nextTime;
     syncProgressUi();
     return;
   }
+  if (nextTime === getLogicalCurrentTime()) return;
   const relativeTime = nextTime - mediaTimeOffset;
-  if (currentQuality !== "original" && (relativeTime < 0 || relativeTime > Math.max(0, video.duration || 0))) {
-    applyQualityAt?.(currentQuality, nextTime, !video.paused);
+  if (currentQuality !== "original" && !isInSeekableRange(relativeTime)) {
+    const latestStart = hasDuration ? Math.max(0, duration - 0.25) : nextTime;
+    applyQualityAt?.(currentQuality, Math.min(nextTime, latestStart));
     return;
   }
   video.currentTime = clamp(relativeTime, 0, Math.max(0, video.duration || 0));
+  syncProgressUi();
 };
 
 const showTranscodeOverlay = (message = "正在切换转码中...") => {
@@ -713,7 +726,7 @@ if (video) {
             syncPlayUi();
             return;
           }
-          if (fallbackOriginalToTranscode(resumeAt, true)) return;
+          if (fallbackOriginalToTranscode(getLogicalCurrentTime(), true)) return;
           blockTranscode('视频无法启动播放，请点击播放重试或选择其他画质。');
         });
       };
@@ -726,16 +739,32 @@ if (video) {
         if (!playbackRequested) hideTranscodeOverlay();
         if (shouldPlay) requestCurrentPlayback();
       };
+      const loadOriginal = () => {
+        mediaTimeOffset = 0;
+        video.addEventListener("loadedmetadata", () => {
+          if (switchId !== qualitySwitchId || transcodeBlocked) return;
+          if (Number.isFinite(video.duration)) {
+            video.currentTime = clamp(pendingMediaTime, 0, Math.max(0, video.duration - 0.25));
+          }
+          pendingMediaTime = null;
+          syncProgressUi();
+        }, { once: true });
+        video.src = qualityUrl("original");
+        video.load();
+        requestCurrentPlayback();
+      };
       video.dataset.currentQuality = quality;
       syncLoopPlayback();
       mediaLoaded = true;
+      pendingMediaTime = resumeAt;
       shell?.classList.add("has-media");
       if (playerPoster) playerPoster.hidden = true;
       prepareMediaSwitch();
       playbackRequested = shouldPlay;
-      watchPlaybackStartup(quality, resumeAt);
+      watchPlaybackStartup(quality);
       syncQualityUi(quality);
       syncPlayUi();
+      syncProgressUi();
       if (hdrNotice) hdrNotice.hidden = true;
       if (quality !== 'original') {
         showTranscodeOverlay('正在检查转码格式...');
@@ -763,92 +792,89 @@ if (video) {
       if (quality === "original") {
         if (shouldPlay) showTranscodeOverlay('正在加载原画...');
         else hideTranscodeOverlay();
-        mediaTimeOffset = 0;
-        video.addEventListener("loadedmetadata", () => {
-          if (switchId !== qualitySwitchId) return;
-          if (Number.isFinite(video.duration)) {
-            video.currentTime = clamp(resumeAt, 0, Math.max(0, video.duration - 0.25));
-          }
-        }, { once: true });
-        video.src = qualityUrl(quality, resumeAt);
-        video.load();
-        requestCurrentPlayback();
+        loadOriginal();
+        return;
+      }
+
+      const useHlsJs = activeTranscodeInfo?.hdr ? canUseHdrMse() : window.Hls?.isSupported();
+      if (!useHlsJs && !canUseNativeHls()) {
+        hideTranscodeOverlay();
+        video.dataset.currentQuality = "original";
+        syncLoopPlayback();
+        watchPlaybackStartup('original');
+        syncQualityUi('original');
+        loadOriginal();
         return;
       }
 
       showTranscodeOverlay();
-      mediaTimeOffset = Math.max(0, resumeAt);
-      const url = qualityUrl(quality, resumeAt);
+      const startAt = pendingMediaTime;
+      mediaTimeOffset = startAt;
+      const url = qualityUrl(quality, startAt);
       // The format check and first segment each get their own bounded wait.
-      watchPlaybackStartup(quality, resumeAt);
-      startHlsHeartbeat(quality, resumeAt);
-      const useHlsJs = activeTranscodeInfo?.hdr ? canUseHdrMse() : window.Hls?.isSupported();
-      if (!useHlsJs && canUseNativeHls()) {
-        destroyHls();
+      watchPlaybackStartup(quality);
+      startHlsHeartbeat(quality, startAt);
+      video.addEventListener("loadedmetadata", () => {
+        if (switchId !== qualitySwitchId || transcodeBlocked) return;
+        const target = pendingMediaTime;
+        pendingMediaTime = null;
+        if (target !== startAt) {
+          setLogicalCurrentTime(target);
+          return;
+        }
+        if (!useHlsJs && video.currentTime > 0) video.currentTime = 0;
+        syncProgressUi();
+      }, { once: true });
+      if (!useHlsJs) {
         video.src = url;
         video.load();
         requestCurrentPlayback();
         return;
       }
-      if (useHlsJs) {
-        hlsPlayer = new window.Hls({
-          backBufferLength: 90,
-          fragLoadingMaxRetry: 8,
-          fragLoadingRetryDelay: 650,
-          levelLoadingMaxRetry: 8,
-          levelLoadingRetryDelay: 650,
-          manifestLoadingTimeOut: 80000,
-          lowLatencyMode: false,
-          manifestLoadingMaxRetry: 8,
-          manifestLoadingRetryDelay: 650,
-          maxBufferLength: 60,
-          maxMaxBufferLength: 120,
-          startFragPrefetch: true,
-        });
-        hlsPlayer.on(window.Hls.Events.MEDIA_ATTACHED, () => {
-          if (switchId !== qualitySwitchId) return;
-          hlsPlayer?.loadSource(url);
-        });
-        hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, () => {
-          if (switchId !== qualitySwitchId || !shouldPlay) return;
-          requestCurrentPlayback();
-        });
-        hlsPlayer.on(window.Hls.Events.ERROR, (_event, data) => {
-          if (!data?.fatal || switchId !== qualitySwitchId) return;
-          const status = data.response?.code || data.networkDetails?.status;
-          if ((status >= 400 && status !== 503) || (activeTranscodeInfo?.hdr && data.type !== window.Hls.ErrorTypes.NETWORK_ERROR)) {
-            blockTranscode(activeTranscodeInfo?.hdr ? 'HDR 转码播放失败，请检查 HEVC 10bit 支持及服务端编码器，或使用原画。' : '转码失败，请重试或使用原画。');
-            return;
-          }
-          showTranscodeOverlay("播放缓冲中，正在重试...");
-          if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-            hlsPlayer?.startLoad();
-          } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-            hlsPlayer?.recoverMediaError();
-          } else {
-            window.setTimeout(() => {
-              if (switchId === qualitySwitchId) applyQualityAt?.(quality, getLogicalCurrentTime(), shouldPlay);
-            }, 900);
-          }
-        });
-        hlsPlayer.attachMedia(video);
-        return;
-      }
-      hideTranscodeOverlay();
-      video.dataset.currentQuality = "original";
-      syncLoopPlayback();
-      mediaTimeOffset = 0;
-      video.addEventListener("loadedmetadata", () => {
+
+      hlsPlayer = new window.Hls({
+        backBufferLength: 90,
+        fragLoadingMaxRetry: 8,
+        fragLoadingRetryDelay: 650,
+        levelLoadingMaxRetry: 8,
+        levelLoadingRetryDelay: 650,
+        manifestLoadingTimeOut: 80000,
+        lowLatencyMode: false,
+        manifestLoadingMaxRetry: 8,
+        manifestLoadingRetryDelay: 650,
+        maxBufferLength: 60,
+        maxMaxBufferLength: 120,
+        startFragPrefetch: true,
+        // This growing playlist already starts at the requested video time.
+        startPosition: 0,
+      });
+      hlsPlayer.on(window.Hls.Events.MEDIA_ATTACHED, () => {
         if (switchId !== qualitySwitchId) return;
-        if (Number.isFinite(video.duration)) {
-          video.currentTime = clamp(resumeAt, 0, Math.max(0, video.duration - 0.25));
+        hlsPlayer?.loadSource(url);
+      });
+      hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, () => {
+        if (switchId !== qualitySwitchId || !shouldPlay) return;
+        requestCurrentPlayback();
+      });
+      hlsPlayer.on(window.Hls.Events.ERROR, (_event, data) => {
+        if (!data?.fatal || switchId !== qualitySwitchId) return;
+        const status = data.response?.code || data.networkDetails?.status;
+        if ((status >= 400 && status !== 503) || (activeTranscodeInfo?.hdr && data.type !== window.Hls.ErrorTypes.NETWORK_ERROR)) {
+          blockTranscode(activeTranscodeInfo?.hdr ? 'HDR 转码播放失败，请检查 HEVC 10bit 支持及服务端编码器，或使用原画。' : '转码失败，请重试或使用原画。');
+          return;
         }
-      }, { once: true });
-      video.src = qualityUrl("original", resumeAt);
-      video.load();
-      watchPlaybackStartup('original', resumeAt);
-      syncQualityUi('original');
-      requestCurrentPlayback();
+        showTranscodeOverlay("播放缓冲中，正在重试...");
+        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
+          hlsPlayer?.startLoad(pendingMediaTime === null ? video.currentTime : 0);
+        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
+          hlsPlayer?.recoverMediaError();
+        } else {
+          window.setTimeout(() => {
+            if (switchId === qualitySwitchId) applyQualityAt?.(quality, getLogicalCurrentTime(), shouldPlay);
+          }, 900);
+        }
+      });
+      hlsPlayer.attachMedia(video);
     };
     fallbackOriginalToTranscode = (resumeAt = 0, forcePlay = true) => {
       const quality = fallbackQuality();

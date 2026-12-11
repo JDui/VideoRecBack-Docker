@@ -14,6 +14,7 @@ from fastapi import FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
+from jinja2 import Template
 
 from app.config import (
     Settings,
@@ -242,11 +243,22 @@ def create_app() -> FastAPI:
         if preflight is not None:
             return preflight
 
+        home = is_home_request(request)
+        filters = None if home else read_filters(request)
+        template = templates.get_template("home.html" if home else "index.html")
+        context = {
+            "request": request,
+            "settings": settings,
+            "scan_running": is_scan_running(app),
+            "scan_error": app.state.manual_scan_error,
+        }
+        if filters is not None:
+            context.update(filters=filters, view_urls=build_view_urls(filters))
+
         async def stream_page():
-            yield templates.get_template("_document_start.html").render()
+            yield template.render(context, page_part="header")
             try:
-                response = await asyncio.to_thread(render_index, request, settings)
-                yield response.body.decode("utf-8").split("<!-- page-content-head -->", 1)[1]
+                yield await asyncio.to_thread(render_index_content, template, context, filters)
             except Exception:
                 LOGGER.exception("Page rendering failed after loading shell was sent.")
                 yield templates.get_template("_loading_failure.html").render()
@@ -255,15 +267,10 @@ def create_app() -> FastAPI:
             "Cache-Control": "no-store", "X-Accel-Buffering": "no",
         })
 
-    def render_index(request: Request, settings: Settings):
-        if is_home_request(request):
-            return templates.TemplateResponse(
-                request, "home.html",
-                {"settings": settings, "home": home_content(db), "scan_running": is_scan_running(app),
-                 "scan_error": app.state.manual_scan_error},
-                headers={"Cache-Control": "no-store"},
-            )
-        filters = read_filters(request)
+    def render_index_content(template: Template, context: dict, filters: dict[str, str] | None) -> str:
+        if filters is None:
+            return template.render(context, page_part="content", home=home_content(db))
+
         all_rows = query_videos(db, filters)
         rows = all_rows
         timeline_has_more = False
@@ -275,32 +282,25 @@ def create_app() -> FastAPI:
         stats = summarize_videos(all_rows)
         timeline_groups = build_timeline_groups(rows)
         timeline_rail = build_timeline_rail(all_rows)
-        return templates.TemplateResponse(
-            request,
-            "index.html",
-            {
-                "settings": settings,
-                "videos": rows,
-                "filters": filters,
-                "stats": stats,
-                "view_urls": build_view_urls(filters),
-                "clear_filters_url": clear_filters_url(filters),
-                "filter_count": sum(bool(filters[key] and filters[key] != "all") for key in ("type", "duration", "aspect", "date_from", "date_to")),
-                "archive_timezone": str(archive_timezone()),
-                "timeline_groups": timeline_groups,
-                "timeline_rail": timeline_rail,
-                "timeline_date_index": build_timeline_date_index(all_rows) if filters["view"] == "timeline" else [],
-                "timeline_cache": build_timeline_cache(timeline_groups, timeline_rail, filters),
-                "timeline_has_more": timeline_has_more,
-                "timeline_next_cursor": timeline_next_cursor,
-                "timeline_previous_cursor": timeline_cursor(rows[0]) if rows else None,
-                "timeline_has_newer": False,
-                "timeline_batch_url": build_timeline_batch_url(filters),
-                "folder_browser": build_folder_browser(all_rows, filters),
-                "calendar_model": build_calendar_model(all_rows, filters),
-                "scan_running": is_scan_running(app),
-                "scan_error": app.state.manual_scan_error,
-            },
+        return template.render(
+            context,
+            page_part="content",
+            videos=rows,
+            stats=stats,
+            clear_filters_url=clear_filters_url(filters),
+            filter_count=sum(bool(filters[key] and filters[key] != "all") for key in ("type", "duration", "aspect", "date_from", "date_to")),
+            archive_timezone=str(archive_timezone()),
+            timeline_groups=timeline_groups,
+            timeline_rail=timeline_rail,
+            timeline_date_index=build_timeline_date_index(all_rows) if filters["view"] == "timeline" else [],
+            timeline_cache=build_timeline_cache(timeline_groups, timeline_rail, filters),
+            timeline_has_more=timeline_has_more,
+            timeline_next_cursor=timeline_next_cursor,
+            timeline_previous_cursor=timeline_cursor(rows[0]) if rows else None,
+            timeline_has_newer=False,
+            timeline_batch_url=build_timeline_batch_url(filters),
+            folder_browser=build_folder_browser(all_rows, filters),
+            calendar_model=build_calendar_model(all_rows, filters),
         )
 
     @app.get("/timeline-batch")
@@ -646,7 +646,8 @@ def create_app() -> FastAPI:
         return templates.TemplateResponse(
             request,
             "detail.html",
-            {"video": video, "settings": settings,
+            {"video": video, "settings": settings, "scan_running": is_scan_running(app),
+             "scan_error": app.state.manual_scan_error,
              "return_url": safe_return_url(request.query_params.get("return", ""))},
         )
 

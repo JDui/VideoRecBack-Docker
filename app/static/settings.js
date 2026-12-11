@@ -102,6 +102,7 @@ if (coverPreviewImage?.complete && !coverPreviewImage.naturalWidth) useExampleCo
 syncCoverPreview();
 const sectionLinks = [...document.querySelectorAll('.preferences-nav a[href^="#"]')];
 const preferenceSections = [...document.querySelectorAll('.preference-section')];
+const siteHeader = document.querySelector('.site-header');
 
 let sectionPositions = [];
 let activeSectionId = null;
@@ -113,7 +114,7 @@ const syncSectionNavigation = () => {
     sectionPositions = preferenceSections.map(section => ({ id: section.id, top: section.getBoundingClientRect().top + window.scrollY }));
     measureSections = false;
   }
-  const threshold = window.scrollY + (window.innerWidth <= 700 ? 120 : 100);
+  const threshold = window.scrollY + (siteHeader?.offsetHeight || 0) + (window.innerWidth <= 700 ? 120 : 100);
   let current = sectionPositions[0];
   for (const section of sectionPositions) {
     if (section.top <= threshold) current = section;

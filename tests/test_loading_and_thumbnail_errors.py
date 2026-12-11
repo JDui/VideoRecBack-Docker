@@ -1,3 +1,4 @@
+import re
 from importlib import import_module
 
 from fastapi.testclient import TestClient
@@ -74,9 +75,15 @@ def test_loader_is_yielded_before_query_starts(monkeypatch, tmp_path):
         response = await endpoint(request)
         first = await anext(response.body_iterator)
         assert 'VideoRecBackLoading' in first
+        header = re.search(r'<header class="site-header">(.*?)</header>', first, re.S)
+        assert header is not None
+        assert first.count('class="site-header"') == 1
+        assert re.search(r'<a href="[^"]*view=timeline[^"]*"\s+aria-current="page">时间线</a>', header.group(1))
+        assert 'class="library-pane"' not in first
         assert not called
         remaining = await anext(response.body_iterator)
         assert called
+        assert 'class="site-header"' not in remaining
         assert 'data-timeline-root' not in remaining
         assert 'class="library-pane"' in remaining
 

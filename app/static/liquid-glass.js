@@ -14,7 +14,7 @@
   };
   const register = element => element.classList.add("glass-surface");
 
-  for (const container of document.querySelectorAll(".site-navigation, .calendar-zoom, .preferences-nav")) {
+  for (const container of document.querySelectorAll(".calendar-zoom, .preferences-nav")) {
     const links = [...container.querySelectorAll(":scope > a")].filter(link => !link.classList.contains("disabled") && !link.classList.contains("preferences-back"));
     if (!links.length) continue;
     const selection = document.createElement("span");

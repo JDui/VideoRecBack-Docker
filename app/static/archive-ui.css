@@ -122,7 +122,7 @@ body :focus-visible { outline: 3px solid #2465aa; outline-offset: 3px; }
   .timeline-rail-toggle { padding: 8px 10px; min-height: 44px; }
 }
 
-.library-page :is(.library-search button, .topbar-scan button, .filter-menu > summary) {
+.library-page :is(.library-search button, .filter-menu > summary) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -197,11 +197,6 @@ body :focus-visible { outline: 3px solid #2465aa; outline-offset: 3px; }
 }
 
 /* Library controls stay outside the scrolling video surface. */
-:is(.home-page, .library-page, .preferences-page) .site-header-inner { gap:16px; }
-:is(.home-page, .library-page, .preferences-page) .site-header-actions { flex-shrink:0; gap:6px; }
-:is(.home-page, .library-page, .preferences-page) .site-header-actions .topbar-scan { margin:0; }
-:is(.home-page, .library-page, .preferences-page) .site-header-actions .topbar-scan button { height:var(--control-height); min-height:var(--control-height); min-width:44px; padding:0 12px; border-radius:var(--radius-control); font-size:13px; align-items:center; justify-content:center; }
-body:is(.home-page, .library-page, .preferences-page) .site-header-actions .site-settings { width:var(--control-height); height:var(--control-height); min-height:var(--control-height); padding:8px; border-radius:var(--radius-control); }
 .library-page .library-topbar, .library-page .app-shell.is-scrolled .library-topbar { container-type:inline-size; --rail-toggle-width:var(--control-height); display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:0 0 12px; }
 .library-page .app-shell.is-timeline:has(.timeline-gallery:not(.is-rail-collapsed)) .library-topbar { padding-right:55px; }
 .library-page .library-search { flex:1 1 min(240px, calc(100% - var(--control-height) - 8px)); min-width:0; gap:6px; margin:0; }
@@ -470,7 +465,6 @@ body.player-page .player-play-button.glass-surface { background:rgba(55,123,213,
 
 /* Let the header's actual height determine the remaining library viewport. */
 body.library-page { display: flex; flex-direction: column; height: 100dvh; overflow: hidden; }
-.library-page .site-header { flex: 0 0 auto; }
 .library-page .page { flex: 1; height: auto; min-height: 0; }
 
 /* Glass decoration must not override sticky positioning on the settings navigation. */

@@ -1,14 +1,16 @@
 <style>
   html[data-page-pending] { background:#f3f5f8; }
   html[data-page-pending] body:not([data-intranet-preflight]) { visibility:hidden; }
+  html[data-page-pending] .site-header { visibility:visible; }
   .page-loader { position:fixed; inset:0; z-index:10000; padding:28px clamp(16px,3vw,44px); box-sizing:border-box; background:linear-gradient(145deg,#eaf0f8,#f3f5f8 75%); color:#596679; font:14px "MiSans VF",MiSans,system-ui,sans-serif; opacity:1; transition:opacity 160ms ease; pointer-events:auto; }
   .page-loader.is-leaving { opacity:0; }
   .page-loader.is-navigation { inset:0 0 auto; height:3px; padding:0; overflow:hidden; background:transparent; pointer-events:none; }
   .page-loader.is-navigation::before { content:""; display:block; width:40%; height:100%; background:#007aff; animation:loader-progress 1.2s cubic-bezier(.4,0,.2,1) infinite; }
+  html:has(.site-header) .page-loader { top:var(--site-header-height); }
   .is-navigation .loader-grid { display:none; }
   .is-navigation .loader-status { position:absolute; width:1px; height:1px; padding:0; margin:0; overflow:hidden; clip-path:inset(50%); }
   .loader-header { height:28px; width:min(440px,75%); border-radius:24px; background:rgba(255,255,255,.55); margin-bottom:40px; }
-  .is-navigation .loader-header { display:none; }
+  .is-navigation .loader-header, html:has(.site-header) .loader-header { display:none; }
   .loader-status { display:flex; align-items:center; gap:10px; margin:0 0 22px; }
   .loader-status::before { content:""; width:14px; height:14px; border:2px solid rgba(100,120,145,.18); border-top-color:#879bad; border-radius:50%; animation:loader-spin 900ms linear infinite; }
   .loader-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; }
@@ -42,6 +44,7 @@
   let holds = 0;
   let ready = false;
   let revealed = false;
+  let failed = false;
   const show = (target = location.href, navigation = false) => {
     clearTimeout(hideTimer);
     clearTimeout(showTimer);
@@ -53,6 +56,7 @@
     showTimer = setTimeout(() => document.documentElement.append(loader), 220);
   };
   const fail = (message = '载入失败，请刷新重试') => {
+    failed = true;
     clearTimeout(showTimer);
     clearTimeout(hideTimer);
     loader.classList.remove('is-navigation', 'is-leaving');
@@ -75,7 +79,7 @@
   window.VideoRecBackLoading = { show, hide, fail, whenReady, hold: () => holds++, release: () => { holds = Math.max(0, holds - 1); if (!holds && document.readyState !== 'loading') requestAnimationFrame(() => requestAnimationFrame(hide)); } };
   show();
   document.addEventListener('DOMContentLoaded', async () => {
-    if (document.body.dataset.intranetPreflight === '1') return;
+    if (failed || document.body.dataset.intranetPreflight === '1') return;
     const scripts = [...document.querySelectorAll('script[data-page-script]')];
     for (const source of scripts) {
       const preload = document.createElement('link');

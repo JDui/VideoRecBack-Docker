@@ -2,7 +2,7 @@
 
 VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线、文件夹、日历、收藏、平面与全景播放。视频列表从 SQLite 读取，封面使用 WebP 缓存，浏览首页和视频库时不遍历原视频目录。
 
-当前源码版本：**2.7.19**，包含扫描错误提示、播放器交互和归档界面改进，可从源码构建 Docker 镜像；历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。此前的播放器、时间线与封面更新见 [2.7.17 更新记录](docs/release-2.7.17.md)。
+当前源码版本：**2.7.20**，包含页面加载、播放器跳转和界面样式改进，可从源码构建 Docker 镜像；历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。此前的播放器、时间线与封面更新见 [2.7.17 更新记录](docs/release-2.7.17.md)。
 
 ## 页面展示
 
@@ -61,7 +61,7 @@ VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线�
 ```bash
 git clone https://github.com/JDui/VideoRecBack-Docker.git
 cd VideoRecBack-Docker
-docker build -t videorecback:2.7.19 .
+docker build -t videorecback:2.7.20 .
 ```
 
 ### 2. 创建 Docker Compose 配置
@@ -71,7 +71,7 @@ docker build -t videorecback:2.7.19 .
 ```yaml
 services:
   videorecback:
-    image: videorecback:2.7.19
+    image: videorecback:2.7.20
     container_name: videorecback
     ports:
       - "8080:8080"
@@ -96,11 +96,11 @@ docker compose up -d
 git clone https://github.com/JDui/VideoRecBack-Docker.git
 cd VideoRecBack-Docker
 # 使用 main 分支的当前源码
-docker build -t videorecback:2.7.19 .
+docker build -t videorecback:2.7.20 .
 docker compose up -d
 ```
 
-先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构；需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.19 .`。
+先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构；需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.20 .`。
 
 ## 升级与数据目录
 

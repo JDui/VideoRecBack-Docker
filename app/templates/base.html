@@ -1,4 +1,5 @@
 {% from '_assets.html' import stylesheet %}
+{% if page_part != 'content' %}
 {% include '_document_start.html' %}
     <title>{% block title %}{{ settings.site_title if settings else "视频归档" }}{% endblock %}</title>
     {% if request.query_params.get('_vbr_skip_intranet') == '1' %}
@@ -8,10 +9,10 @@
       window.history.replaceState(window.history.state, "", pageUrl.toString());
     </script>
     {% endif %}
-    {{ stylesheet('/static/styles.css?v=2.7.11&revision=4') }}
+    {{ stylesheet('/static/styles.css?v=2.7.11&revision=4', blocking=true) }}
     {% block head %}{% endblock %}
-    {{ stylesheet('/static/liquid-glass.css?v=13') }}
-    {{ stylesheet('/static/archive-ui.css?v=32') }}
+    {{ stylesheet('/static/liquid-glass.css?v=14', blocking=true) }}
+    {{ stylesheet('/static/archive-ui.css?v=33') }}
     {{ stylesheet('/static/motion.css?v=3') }}
     {{ stylesheet('/static/scrolling-covers.css?v=1') }}
   </head>
@@ -40,6 +41,8 @@
         </nav>
       </header>
     {% endblock %}
+{% endif %}
+{% if page_part != 'header' %}
     <main class="page">
       {% block content %}{% endblock %}
     </main>
@@ -51,8 +54,9 @@
     <script type="application/x-vbr-script" data-page-script src="/static/scrolling-covers.js?v=3"></script>
     {% block scripts %}{% endblock %}
     <script type="application/x-vbr-script" data-page-script src="/static/archive-ui.js?v=6"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/liquid-glass.js?v=10"></script>
+    <script type="application/x-vbr-script" data-page-script src="/static/liquid-glass.js?v=11"></script>
     <script type="application/x-vbr-script" data-page-script src="/static/motion.js?v=5"></script>
     <script type="application/x-vbr-script" data-page-script src="/static/navigation.js?v=5"></script>
   </body>
 </html>
+{% endif %}

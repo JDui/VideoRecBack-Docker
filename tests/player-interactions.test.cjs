@@ -51,6 +51,7 @@ function fixture({ backward = 12, forward = 21, loop = '1', rate = 1.5, embedded
   Object.assign(video, {
     paused: true, ended: false, currentTime: 0, duration: 120, volume: .2,
     playbackRate: rate, defaultPlaybackRate: rate, buffered: { length: 0 }, playCalls: 0,
+    seekable: { length: 0 },
     canPlayType: () => '',
     load() { this.currentTime = 0; this.ended = false; this.error = null; },
     pause() { this.paused = true; this.emit('pause'); },
@@ -79,7 +80,7 @@ function fixture({ backward = 12, forward = 21, loop = '1', rate = 1.5, embedded
     static isSupported() { return true; }
     static Events = { MEDIA_ATTACHED: 'attached', MANIFEST_PARSED: 'manifest', ERROR: 'error' };
     static ErrorTypes = { NETWORK_ERROR: 'network', MEDIA_ERROR: 'media' };
-    constructor() { this.handlers = {}; instances.push(this); }
+    constructor(config) { this.config = config; this.handlers = {}; instances.push(this); }
     on(name, cb) { this.handlers[name] = cb; }
     attachMedia() { this.handlers.attached(); }
     loadSource(url) { this.url = url; }
@@ -121,7 +122,10 @@ function fixture({ backward = 12, forward = 21, loop = '1', rate = 1.5, embedded
     key: name, target: body, defaultPrevented: false, repeat: false, altKey: false, metaKey: false, ctrlKey: false, shiftKey: false,
     preventDefault() { this.defaultPrevented = true; }, ...options,
   });
-  return { video, document, window, shell, stage, body, loopToggle, fullscreenToggle, qualityButtons, instances, storage, localStorage, history, key, fullscreenRequests, parentExit: reason => parentExit(reason),
+  return { video, document, window, shell, stage, body, loopToggle, fullscreenToggle, qualityButtons, seekButtons, instances, storage, localStorage, history, key, fullscreenRequests, parentExit: reason => parentExit(reason),
+    setSeekable(ranges) {
+      video.seekable = { length: ranges.length, start: index => ranges[index][0], end: index => ranges[index][1] };
+    },
     click: () => button.emit('click'),
     ready(at = 60) { button.emit('click'); video.emit('loadedmetadata'); video.currentTime = at; video.emit('playing'); },
     async advance(ms) {
@@ -171,6 +175,52 @@ test('seek before the first play survives media loading', () => {
   assert.equal(f.video.playCalls, 0);
   f.click(); f.video.emit('loadedmetadata');
   assert.equal(f.video.currentTime, 48.5);
+});
+
+test('skip buttons accumulate while the original source awaits metadata', () => {
+  const f = fixture();
+  f.click();
+  f.video.duration = NaN;
+  f.seekButtons[1].emit('click');
+  f.seekButtons[1].emit('click');
+  f.seekButtons[0].emit('click');
+
+  f.video.duration = 120;
+  f.video.emit('loadedmetadata');
+  assert.equal(f.video.currentTime, 30);
+});
+
+test('HLS skip buttons use the seekable range and retain the latest target while loading', async () => {
+  const f = fixture();
+  f.ready(60);
+  f.qualityButtons[1].emit('click');
+  await flush();
+  f.video.duration = Infinity;
+  f.video.currentTime = 0;
+  f.setSeekable([[0, 24]]);
+  f.instances[0].handlers.manifest();
+  f.video.emit('loadedmetadata');
+
+  f.seekButtons[1].emit('click');
+  assert.equal(f.video.currentTime, 21);
+  assert.equal(f.instances.length, 1);
+  f.seekButtons[0].emit('click');
+  assert.equal(f.video.currentTime, 9);
+
+  f.seekButtons[1].emit('click');
+  await flush();
+  assert.match(f.instances[1].url, /\/hls\/ultra\/90000\//);
+  assert.equal(f.instances[1].config.startPosition, 0);
+  f.video.currentTime = 0;
+  f.setSeekable([[0, 4]]);
+  f.instances[1].handlers.manifest();
+  f.seekButtons[1].emit('click');
+  f.seekButtons[0].emit('click');
+  f.video.emit('loadedmetadata');
+  await flush();
+  assert.equal(f.instances.length, 3);
+  assert.match(f.instances[2].url, /\/hls\/ultra\/99000\//);
+  assert.equal(f.instances[2].config.startPosition, 0);
 });
 
 test('short Space press toggles playback once on release', async () => {
