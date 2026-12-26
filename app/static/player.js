@@ -1,5 +1,25 @@
 import { createPlayerAudio } from "./player-audio.js?v=1";
 
+let hlsScript;
+const loadHls = () => {
+  if (window.Hls) return Promise.resolve(window.Hls);
+  hlsScript ||= new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = '/static/vendor/hls.min.js';
+    script.onload = () => {
+      script.remove();
+      if (window.Hls) resolve(window.Hls);
+      else reject(new Error('无法加载 HLS 播放组件。'));
+    };
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('无法加载 HLS 播放组件。'));
+    };
+    document.head.append(script);
+  }).catch(error => { hlsScript = null; throw error; });
+  return hlsScript;
+};
+
 const video = document.getElementById("videoPlayer");
 const audio = video ? createPlayerAudio(video) : null;
 const shell = document.querySelector(".player-shell");
@@ -11,6 +31,7 @@ const heldPlaybackRate = 2.5;
 const speedHolds = new Set();
 const playerControlSelector = 'button, input, select, textarea, label, a, summary, details, [data-player-center-action]';
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
+const mobilePlayback = window.matchMedia?.('(pointer: coarse) and (max-width: 1000px)')?.matches;
 let volumeControl = null;
 let volumeValue = null;
 let exposureControl = null;
@@ -22,8 +43,6 @@ let hlsPlayer = null;
 let activeHlsSession = null;
 let hlsHeartbeatTimer = null;
 let hlsStopTimer = null;
-let stallRecoveryTimer = null;
-let bufferingStartedAt = 0;
 let transcodeBlocked = false;
 let activeTranscodeInfo = null;
 let transcodeInfoPromise = null;
@@ -33,6 +52,7 @@ let startupFrame = null;
 let startupGeneration = 0;
 let startupPending = false;
 let requestCurrentPlayback = () => {};
+let requestPanoramaRender = () => {};
 
 const syncPlaybackRate = () => {
   video.playbackRate = speedHolds.size ? heldPlaybackRate : video.defaultPlaybackRate;
@@ -51,9 +71,10 @@ const clearPlaybackStartup = () => {
   startupFrame = null;
 };
 
-const watchPlaybackStartup = (quality) => {
+const watchPlaybackStartup = () => {
   clearPlaybackStartup();
   if (!playbackRequested) return;
+  const quality = video.dataset.currentQuality || 'original';
   startupPending = true;
   const generation = startupGeneration;
   // HDR encoding can spend up to 75 seconds preparing the first HLS segment.
@@ -95,16 +116,16 @@ const canDecodeHdrHls = () => {
   const mse = window.ManagedMediaSource || window.MediaSource;
   return Boolean(mse?.isTypeSupported(mime)) || Boolean(nativeHls && video.canPlayType(mime));
 };
-const canUseHdrMse = () => {
+const canUseHdrMediaSource = () => {
   const mse = window.ManagedMediaSource || window.MediaSource;
-  return window.Hls?.isSupported() && mse?.isTypeSupported('video/mp4; codecs="hvc1.2.4.L120.B0"');
+  return mse?.isTypeSupported('video/mp4; codecs="hvc1.2.4.L120.B0"');
 };
 const blockTranscode = message => {
   transcodeBlocked = true;
   playbackRequested = false;
   clearPlaybackStartup();
-  pendingMediaTime = getLogicalCurrentTime();
-  clearStallRecovery();
+  pendingSeekTime = getLogicalCurrentTime();
+  clearSeekQueue();
   video.pause();
   stopHlsHeartbeat(true);
   hlsPlayer?.destroy();
@@ -121,9 +142,23 @@ const qualityLabels = {
   low: "高清",
   high: "流畅",
 };
-const totalDuration = Number(shell?.dataset.duration || 0);
 const videoBitDepth = Number(shell?.dataset.videoBitDepth || 8);
 const isTenBitVideo = Number.isFinite(videoBitDepth) && videoBitDepth >= 10;
+let totalDuration = Number(shell?.dataset.duration || 0);
+const randomFraction = Number(shell?.dataset.randomStart || NaN);
+const randomPage = Number.isFinite(randomFraction) && randomFraction >= 0 && randomFraction <= 1;
+let randomPositionPending = randomPage;
+let randomAutoplay = randomPage;
+const playableStart = (time, duration) => {
+  if (!Number.isFinite(duration) || duration <= 0) return Math.max(0, time);
+  // Don't start a new resource at EOF, even when the chosen time rounds up.
+  return clamp(time, 0, duration - Math.min(0.25, duration / 10));
+};
+const initialPosition = (fallback, duration) => {
+  if (!randomPositionPending || !Number.isFinite(duration) || duration <= 0) return fallback;
+  randomPositionPending = false;
+  return playableStart(randomFraction * duration, duration);
+};
 const transcodeOverlay = document.querySelector("[data-transcode-overlay]");
 const seekControl = document.querySelector("[data-seek-control]");
 const seekTrack = document.querySelector("[data-seek-track]");
@@ -137,11 +172,13 @@ const favoriteToggle = document.querySelector("[data-favorite-toggle]");
 const favoriteLabel = document.querySelector("[data-favorite-label]");
 const RETURNING_FROM_PLAYER_KEY = "videorecback-returning-from-player";
 const playerFeedback = document.querySelector("[data-player-feedback]");
+const edgeProgress = document.querySelector("[data-edge-progress]");
 let feedbackTimer = null;
-const showPlayerFeedback = (message) => {
+const showPlayerFeedback = (message, seek = false) => {
   if (!playerFeedback) return;
   window.clearTimeout(feedbackTimer);
   playerFeedback.textContent = message;
+  playerFeedback.classList.toggle('is-seek-feedback', seek);
   playerFeedback.classList.add("is-visible");
   feedbackTimer = window.setTimeout(() => playerFeedback.classList.remove("is-visible"), 1200);
 };
@@ -197,9 +234,19 @@ const toggleFullscreen = async () => {
 };
 
 let mediaLoaded = false;
-let pendingMediaTime = 0;
+// Preserve the destination while the old resource unloads and before metadata is available.
+let pendingSeekTime = 0;
 let seekingWithControl = false;
 let fallbackOriginalToTranscode = () => false;
+let queuedSeek = null;
+let seekTimer;
+let inFlightPosition = null;
+const clearSeekQueue = () => {
+  window.clearTimeout(seekTimer);
+  seekTimer = undefined;
+  queuedSeek = null;
+  inFlightPosition = null;
+};
 
 const hlsControlUrl = (session, action) => {
   if (!session) return "";
@@ -249,19 +296,13 @@ const startHlsHeartbeat = (quality, startAt) => {
     quality,
     startMs: Math.round(Math.max(0, startAt) * 1000),
   };
-  sendHlsControl("heartbeat");
+  // Fetching the playlist already starts or touches the job.
+  if (!playbackRequested) scheduleHlsStop();
   if (hlsHeartbeatTimer) window.clearInterval(hlsHeartbeatTimer);
   hlsHeartbeatTimer = window.setInterval(() => {
     if (!video || video.ended || document.hidden) return;
     sendHlsControl("heartbeat");
-  }, 3000);
-};
-
-const clearStallRecovery = () => {
-  bufferingStartedAt = 0;
-  if (!stallRecoveryTimer) return;
-  window.clearTimeout(stallRecoveryTimer);
-  stallRecoveryTimer = null;
+  }, 15000);
 };
 
 const syncVolumeUi = () => {
@@ -297,6 +338,7 @@ const toggleMute = () => {
 
 const togglePlayback = () => {
   if (!video) return;
+  randomAutoplay = false;
   if (transcodeBlocked) {
     applyQualityAt?.(video.dataset.currentQuality || 'original', getLogicalCurrentTime(), true);
     return;
@@ -309,14 +351,16 @@ const togglePlayback = () => {
   }
   if (video.paused && !playbackRequested) {
     playbackRequested = true;
-    watchPlaybackStartup(video.dataset.currentQuality || 'original');
+    watchPlaybackStartup();
     requestCurrentPlayback();
   } else {
     playbackRequested = false;
     clearPlaybackStartup();
     hideTranscodeOverlay();
     video.pause();
+    if (activeHlsSession) scheduleHlsStop();
   }
+  syncPlayUi();
 };
 
 const startSpeedHold = source => {
@@ -336,15 +380,28 @@ const forwardSeekSeconds = Number(seekButtons.find((button) => Number(button.dat
 
 const seekBy = (seconds) => {
   if (!video) return;
-  setLogicalCurrentTime(getLogicalCurrentTime() + seconds);
+  const target = clamp(getLogicalCurrentTime() + seconds, 0, getSeekLimit());
+  const outsideStream = video.dataset.currentQuality !== 'original' && !canSeekHls(target - mediaTimeOffset);
+  // Update the UI on each step. Limit decoder work during a held key without
+  // starving playback. Only an out-of-window transcode waits for the final step.
+  if (pendingSeekTime === null && (outsideStream || video.seeking || queuedSeek !== null)) {
+    queuedSeek = target;
+    if (outsideStream || seekTimer === undefined) {
+      window.clearTimeout(seekTimer);
+      seekTimer = window.setTimeout(() => setLogicalCurrentTime(queuedSeek), outsideStream ? 105 : 65);
+    }
+    syncProgressUi();
+  } else {
+    setLogicalCurrentTime(target);
+  }
   const secondsLabel = Number(Math.abs(seconds).toFixed(2));
-  showPlayerFeedback(`${seconds > 0 ? "前进" : "后退"} ${secondsLabel} 秒`);
+  showPlayerFeedback(`${seconds > 0 ? "前进" : "后退"} ${secondsLabel} 秒`, true);
 };
 
 const seekInDirection = (direction) => seekBy(direction < 0 ? -backwardSeekSeconds : forwardSeekSeconds);
 const horizontalSwipe = (dx, dy) => Math.abs(dx) >= 44 && Math.abs(dx) > Math.abs(dy) * 1.35 ? Math.sign(dx) : 0;
 
-const bindTouchPlayback = (surface, canSwipeToSeek) => {
+const bindTouchPlayback = surface => {
   let press;
   const cancelHold = () => {
     window.clearTimeout(press?.timer);
@@ -381,7 +438,7 @@ const bindTouchPlayback = (surface, canSwipeToSeek) => {
     const end = [...event.changedTouches].find(touch => touch.identifier === start.identifier);
     if (!end) return;
     cancelTouch();
-    const direction = canSwipeToSeek && !boosted &&
+    const direction = shell?.dataset.videoType !== 'panorama' && !boosted &&
       horizontalSwipe(end.clientX - start.clientX, end.clientY - start.clientY);
     if ((boosted || direction) && event.cancelable) event.preventDefault();
     if (direction) seekInDirection(direction);
@@ -411,7 +468,9 @@ const playbackKeys = {
   down(event) {
     if (event.defaultPrevented || event.altKey || event.metaKey) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-      if (event.target?.closest?.('input, select, textarea, [contenteditable], [role=slider], [role=separator], .quality-menu[open], [data-player-metadata]')) return;
+      // A focused seek range otherwise handles one native tick (1/10000 of a
+      // video) and issues a separate network seek for every repeat.
+      if (seekingWithControl || (event.target !== seekControl && event.target?.closest?.('input, select, textarea, [contenteditable], [role=slider], [role=separator], .quality-menu[open], [data-player-metadata]'))) return;
       const forward = event.key === 'ArrowRight';
       if (event.ctrlKey && event.shiftKey) return;
       event.preventDefault();
@@ -442,44 +501,64 @@ const getLogicalDuration = () => {
   return Number.POSITIVE_INFINITY;
 };
 
+// A growing HLS playlist only describes the encoded portion of an unknown-length file.
+const getSeekLimit = () => video.dataset.currentQuality !== 'original' && !(totalDuration > 0)
+  ? Number.POSITIVE_INFINITY : getLogicalDuration();
+
 const getLogicalCurrentTime = () => {
-  if (pendingMediaTime !== null) return pendingMediaTime;
+  if (queuedSeek !== null) return queuedSeek;
+  if (pendingSeekTime !== null) return pendingSeekTime;
+  if (inFlightPosition !== null && video?.seeking) return inFlightPosition;
   if (!video || !Number.isFinite(video.currentTime)) return mediaTimeOffset;
   return mediaTimeOffset + video.currentTime;
 };
 
-const isInSeekableRange = (time) => {
-  const ranges = video.seekable;
-  for (let index = 0; index < ranges.length; index++) {
-    if (ranges.start(index) <= time && time < ranges.end(index)) return true;
+const timeInRanges = (ranges, time) => {
+  for (let i = 0; i < (ranges?.length || 0); i++) {
+    if (ranges.start(i) <= time && time < ranges.end(i)) return true;
   }
   return false;
 };
 
+const canSeekHls = time => {
+  if (time < 0 || !activeHlsSession) return false;
+  if (timeInRanges(video.buffered, time)) return true;
+  // A growing EVENT playlist may have infinite duration on native mobile HLS.
+  // Its seekable window, not that duration, says which segments are available.
+  const ranges = video.seekable;
+  if (ranges?.length) return timeInRanges(ranges, time);
+  return video.readyState > 0 && Number.isFinite(video.duration) && time < video.duration;
+};
+
 const setLogicalCurrentTime = (time) => {
-  if (!video) return;
+  if (!video || !Number.isFinite(time)) return;
+  clearSeekQueue();
+  randomPositionPending = false;
+  const nextTime = clamp(time, 0, getSeekLimit());
   const currentQuality = video.dataset.currentQuality || "original";
-  // The current HLS playlist may cover only a fraction of the video.
-  const duration = currentQuality === "original" ? getLogicalDuration() : totalDuration;
-  const hasDuration = Number.isFinite(duration) && duration > 0;
-  const nextTime = hasDuration ? clamp(time, 0, duration) : Math.max(0, time);
-  if (pendingMediaTime !== null) {
-    pendingMediaTime = nextTime;
+  if (pendingSeekTime !== null) {
+    pendingSeekTime = nextTime;
     syncProgressUi();
     return;
   }
-  if (nextTime === getLogicalCurrentTime()) return;
   const relativeTime = nextTime - mediaTimeOffset;
-  if (currentQuality !== "original" && !isInSeekableRange(relativeTime)) {
-    const latestStart = hasDuration ? Math.max(0, duration - 0.25) : nextTime;
-    applyQualityAt?.(currentQuality, Math.min(nextTime, latestStart));
+  if (currentQuality !== "original" && !canSeekHls(relativeTime)) {
+    if (relativeTime === 0 && video.readyState === 0) return;
+    applyQualityAt?.(currentQuality, nextTime, playbackRequested || !video.paused);
     return;
   }
-  video.currentTime = clamp(relativeTime, 0, Math.max(0, video.duration || 0));
+  video.currentTime = relativeTime;
+  if (video.seeking) inFlightPosition = nextTime;
   syncProgressUi();
 };
 
+let bufferingTimer;
+const clearBufferingTimer = () => {
+  window.clearTimeout(bufferingTimer);
+  bufferingTimer = undefined;
+};
 const showTranscodeOverlay = (message = "正在切换转码中...") => {
+  clearBufferingTimer();
   if (!transcodeOverlay) return;
   transcodeOverlay.classList.remove('is-error');
   transcodeOverlay.textContent = message;
@@ -488,28 +567,25 @@ const showTranscodeOverlay = (message = "正在切换转码中...") => {
 };
 
 const hideTranscodeOverlay = () => {
+  clearBufferingTimer();
   if (transcodeOverlay) transcodeOverlay.hidden = true;
   shell?.classList.remove("is-transcoding");
 };
 
+const waitingForData = () => !startupPending && !transcodeBlocked && mediaLoaded &&
+  !video.paused && !video.ended && video.readyState < 3;
 const schedulePlaybackRecovery = () => {
-  if (startupPending) return;
-  if (transcodeBlocked || !video || !mediaLoaded || video.paused || video.ended) return;
-  const quality = video.dataset.currentQuality || "original";
-  if (!bufferingStartedAt) bufferingStartedAt = Date.now();
-  showTranscodeOverlay(quality === "original" ? "正在缓冲..." : "正在等待转码缓冲...");
-  if (stallRecoveryTimer) return;
-  stallRecoveryTimer = window.setTimeout(() => {
-    stallRecoveryTimer = null;
-    if (!video || !mediaLoaded || video.paused || video.ended || !bufferingStartedAt) return;
-    if (Date.now() - bufferingStartedAt < 8000) return;
-    applyQualityAt?.(quality, getLogicalCurrentTime(), true);
-  }, 9000);
+  if (bufferingTimer !== undefined || !waitingForData()) return;
+  // A normal seek can fire waiting and playing a few frames apart.
+  bufferingTimer = window.setTimeout(() => {
+    bufferingTimer = undefined;
+    if (!waitingForData()) return;
+    showTranscodeOverlay(video.dataset.currentQuality !== "original" ? "正在等待转码缓冲..." : "正在缓冲...");
+  }, 300);
 };
 
 const markPlaybackResponsive = () => {
   if (transcodeBlocked) return;
-  clearStallRecovery();
   if (!startupPending) hideTranscodeOverlay();
 };
 
@@ -521,27 +597,46 @@ const formatClock = (seconds) => {
   return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 };
 
-const syncProgressUi = () => {
-  const duration = getLogicalDuration();
-  const progress = Number.isFinite(duration) && duration > 0 ? clamp(getLogicalCurrentTime() / duration, 0, 1) : 0;
-  if (seekControl && !seekingWithControl && document.activeElement !== seekControl) {
-    seekControl.value = String(Math.round(progress * 1000));
+const seekScale = Number(seekControl?.max) || 1000;
+let lastTimeLabel;
+let lastProgress;
+let lastBuffer;
+const paintProgress = (progress, time, duration) => {
+  if (lastProgress !== progress) {
+    lastProgress = progress;
+    seekTrack?.style.setProperty("--seek-progress", `${progress * 100}%`);
+    if (edgeProgress) edgeProgress.style.transform = `scaleX(${progress})`;
   }
-  const displayedProgress = seekControl ? Number(seekControl.value) / 1000 : progress;
-  seekTrack?.style.setProperty("--seek-progress", `${displayedProgress * 100}%`);
+  const label = `${formatClock(time)} / ${formatClock(duration)}`;
+  if (label !== lastTimeLabel) {
+    lastTimeLabel = label;
+    seekControl?.setAttribute("aria-valuetext", label);
+    if (timeValue) timeValue.textContent = label;
+  }
+};
+
+const syncProgressUi = () => {
+  // Native time/progress events must never move the thumb or overwrite a drag preview.
+  if (seekingWithControl) return;
+  const duration = getLogicalDuration();
+  const time = getLogicalCurrentTime();
+  const progress = Number.isFinite(duration) && duration > 0 ? clamp(time / duration, 0, 1) : 0;
+  if (seekControl) {
+    const value = String(Math.round(progress * seekScale));
+    if (seekControl.value !== value) seekControl.value = value;
+  }
+  paintProgress(progress, time, duration);
   let buffered = 0;
-  for (let index = 0; index < (video?.buffered.length || 0); index++) {
-    if (video.buffered.start(index) <= video.currentTime && video.buffered.end(index) >= video.currentTime) {
-      buffered = (mediaTimeOffset + video.buffered.end(index)) / duration;
+  const ranges = video?.buffered;
+  for (let index = 0; duration > 0 && index < (ranges?.length || 0); index++) {
+    if (ranges.start(index) <= video.currentTime && ranges.end(index) >= video.currentTime) {
+      buffered = clamp((mediaTimeOffset + ranges.end(index)) / duration, 0, 1);
       break;
     }
   }
-  seekTrack?.style.setProperty("--seek-buffer", `${clamp(buffered, 0, 1) * 100}%`);
-  seekControl?.setAttribute("aria-valuetext", `${formatClock(displayedProgress * duration)} / ${formatClock(duration)}`);
-  if (timeValue) {
-    const current = formatClock(getLogicalCurrentTime());
-    const total = Number.isFinite(duration) ? formatClock(duration) : "00:00";
-    timeValue.textContent = `${current} / ${total}`;
+  if (lastBuffer !== buffered) {
+    lastBuffer = buffered;
+    seekTrack?.style.setProperty("--seek-buffer", `${buffered * 100}%`);
   }
 };
 
@@ -583,6 +678,7 @@ const syncExposureUi = () => {
 const setExposure = (nextExposure) => {
   exposure = clamp(nextExposure, 0.5, 1.5);
   syncExposureUi();
+  requestPanoramaRender();
 };
 
 if (video) {
@@ -635,6 +731,7 @@ if (video) {
         const response = await fetch(`/video/${encodeURIComponent(shell.dataset.videoId)}/favorite`, {
           method: "POST",
           body,
+          keepalive: true,
         });
         if (!response.ok) throw new Error("Favorite request failed");
         const payload = await response.json();
@@ -644,6 +741,17 @@ if (video) {
       } finally {
         favoriteToggle.disabled = false;
       }
+    });
+  }
+
+  const randomToggle = document.querySelector('[data-player-random]');
+  if (randomToggle && shell && window.VideoRecBackActions) {
+    randomToggle.hidden = false;
+    randomToggle.addEventListener('click', async () => {
+      randomToggle.disabled = true;
+      const result = await window.VideoRecBackActions.setParticipation(shell, shell.dataset.excludeRandom !== '1');
+      if (result) randomToggle.querySelector('span').textContent = result.exclude_random ? '恢复参与随机视频' : '从随机视频中排除';
+      randomToggle.disabled = false;
     });
   }
 
@@ -671,13 +779,14 @@ if (video) {
     const prepareMediaSwitch = () => {
       transcodeBlocked = false;
       activeTranscodeInfo = null;
-      clearStallRecovery();
       clearPlaybackStartup();
       stopHlsHeartbeat(true);
       destroyHls();
       video.pause();
-      video.removeAttribute("src");
-      video.load();
+      if (video.currentSrc || video.src) {
+        video.removeAttribute("src");
+        video.load();
+      }
       video.preload = "auto";
     };
     const canUseNativeHls = () => {
@@ -709,20 +818,41 @@ if (video) {
     };
 
     applyQualityAt = async (quality, resumeAt, forcePlay = false) => {
+      clearSeekQueue();
       const wasPaused = video.paused;
-      const volume = video.volume;
       const switchId = ++qualitySwitchId;
       const shouldPlay = forcePlay || playbackRequested || !wasPaused;
-      requestCurrentPlayback = () => {
-        if (switchId !== qualitySwitchId || transcodeBlocked || !playbackRequested) return;
+      const isCurrent = () => switchId === qualitySwitchId;
+      let sourceReady = false;
+      requestCurrentPlayback = (mutedRetry = false) => {
+        if (!sourceReady || !isCurrent() || transcodeBlocked || !playbackRequested) return;
         syncPlaybackRate();
-        video.play().catch(error => {
-          if (switchId !== qualitySwitchId || !playbackRequested || transcodeBlocked) return;
+        video.play().then(() => {
+          if (!isCurrent() || !playbackRequested || transcodeBlocked) return;
+          randomAutoplay = false;
+          if (mutedRetry && video.muted) showPlayerFeedback('已静音播放，点按音量按钮开启声音');
+        }).catch(error => {
+          if (!isCurrent() || !playbackRequested || transcodeBlocked) return;
           if (error.name === 'AbortError') return;
           if (error.name === 'NotAllowedError') {
+            if (randomAutoplay && !video.muted && !mutedRetry) {
+              video.muted = true;
+              syncVolumeUi();
+              syncMuteUi();
+              requestCurrentPlayback(true);
+              return;
+            }
+            randomAutoplay = false;
             playbackRequested = false;
             clearPlaybackStartup();
-            showTranscodeOverlay('浏览器暂未允许播放，请再次点击播放。');
+            if (activeHlsSession) scheduleHlsStop();
+            if (randomPage) {
+              hideTranscodeOverlay();
+              showPlayerFeedback('请点按播放按钮开始播放');
+            } else {
+              showTranscodeOverlay('浏览器暂未允许播放，请再次点击播放。');
+              transcodeOverlay?.classList.add('is-error');
+            }
             syncPlayUi();
             return;
           }
@@ -730,48 +860,39 @@ if (video) {
           blockTranscode('视频无法启动播放，请点击播放重试或选择其他画质。');
         });
       };
-      const resume = () => {
-        if (switchId !== qualitySwitchId || transcodeBlocked) return;
-        syncPlaybackRate();
-        video.volume = volume;
-        syncVolumeUi();
-        syncProgressUi();
-        if (!playbackRequested) hideTranscodeOverlay();
-        if (shouldPlay) requestCurrentPlayback();
-      };
-      const loadOriginal = () => {
-        mediaTimeOffset = 0;
-        video.addEventListener("loadedmetadata", () => {
-          if (switchId !== qualitySwitchId || transcodeBlocked) return;
-          if (Number.isFinite(video.duration)) {
-            video.currentTime = clamp(pendingMediaTime, 0, Math.max(0, video.duration - 0.25));
-          }
-          pendingMediaTime = null;
-          syncProgressUi();
-        }, { once: true });
-        video.src = qualityUrl("original");
-        video.load();
+      const sourceAttached = () => {
+        if (!isCurrent() || transcodeBlocked || sourceReady) return;
+        sourceReady = true;
         requestCurrentPlayback();
       };
+      resumeAt = initialPosition(resumeAt, totalDuration);
       video.dataset.currentQuality = quality;
       syncLoopPlayback();
       mediaLoaded = true;
-      pendingMediaTime = resumeAt;
       shell?.classList.add("has-media");
       if (playerPoster) playerPoster.hidden = true;
       prepareMediaSwitch();
+      pendingSeekTime = quality === 'original' ? resumeAt : null;
+      mediaTimeOffset = quality === 'original' ? 0 : playableStart(resumeAt, totalDuration);
       playbackRequested = shouldPlay;
-      watchPlaybackStartup(quality);
+      watchPlaybackStartup();
       syncQualityUi(quality);
       syncPlayUi();
       syncProgressUi();
       if (hdrNotice) hdrNotice.hidden = true;
       if (quality !== 'original') {
-        showTranscodeOverlay('正在检查转码格式...');
+        if (!transcodeInfoPromise) showTranscodeOverlay('正在检查转码格式…');
         try {
+          // Fetch the decoder alongside metadata on browsers without native HLS.
+          if (!canUseNativeHls()) void loadHls().catch(() => {});
           const info = await loadTranscodeInfo();
-          if (switchId !== qualitySwitchId || transcodeBlocked) return;
+          if (!isCurrent() || transcodeBlocked) return;
           activeTranscodeInfo = info;
+          if (Number(info.duration_seconds) > 0) {
+            totalDuration = Number(info.duration_seconds);
+            mediaTimeOffset = playableStart(initialPosition(resumeAt, totalDuration), totalDuration);
+            syncProgressUi();
+          }
           if (info.hdr && !canDecodeHdrHls()) {
             blockTranscode('当前浏览器无法解码 HDR 转码（HEVC 10bit）。请使用支持的浏览器或播放/下载原画。');
             return;
@@ -781,100 +902,103 @@ if (video) {
             hdrNotice.hidden = false;
           }
         } catch (error) {
-          if (switchId === qualitySwitchId) blockTranscode(error.message || '转码格式检查失败，请重试。');
+          if (isCurrent()) blockTranscode(error.message || '转码格式检查失败，请重试。');
           return;
         }
       }
-      video.addEventListener("canplay", resume, { once: true });
-      video.addEventListener("playing", resume, { once: true });
-      video.addEventListener("seeked", resume, { once: true });
-
       if (quality === "original") {
         if (shouldPlay) showTranscodeOverlay('正在加载原画...');
         else hideTranscodeOverlay();
-        loadOriginal();
-        return;
-      }
-
-      const useHlsJs = activeTranscodeInfo?.hdr ? canUseHdrMse() : window.Hls?.isSupported();
-      if (!useHlsJs && !canUseNativeHls()) {
-        hideTranscodeOverlay();
-        video.dataset.currentQuality = "original";
-        syncLoopPlayback();
-        watchPlaybackStartup('original');
-        syncQualityUi('original');
-        loadOriginal();
+        video.src = qualityUrl('original');
+        sourceAttached();
         return;
       }
 
       showTranscodeOverlay();
-      const startAt = pendingMediaTime;
-      mediaTimeOffset = startAt;
-      const url = qualityUrl(quality, startAt);
-      // The format check and first segment each get their own bounded wait.
-      watchPlaybackStartup(quality);
-      startHlsHeartbeat(quality, startAt);
-      video.addEventListener("loadedmetadata", () => {
-        if (switchId !== qualitySwitchId || transcodeBlocked) return;
-        const target = pendingMediaTime;
-        pendingMediaTime = null;
-        if (target !== startAt) {
-          setLogicalCurrentTime(target);
-          return;
+      const url = qualityUrl(quality, mediaTimeOffset);
+      const native = canUseNativeHls();
+      const preferNative = native && (!activeTranscodeInfo?.hdr || !canUseHdrMediaSource());
+      let Hls;
+      if (!preferNative) {
+        try {
+          Hls = window.Hls || await loadHls();
+        } catch (error) {
+          if (!native) {
+            if (isCurrent()) blockTranscode(error.message);
+            return;
+          }
         }
-        if (!useHlsJs && video.currentTime > 0) video.currentTime = 0;
-        syncProgressUi();
-      }, { once: true });
-      if (!useHlsJs) {
+        if (!isCurrent() || transcodeBlocked) return;
+      }
+      // The format check and the first segment each get their own bounded wait.
+      watchPlaybackStartup();
+      if (native && (preferNative || !Hls?.isSupported())) {
+        startHlsHeartbeat(quality, mediaTimeOffset);
+        // Native HLS may open a growing EVENT playlist near its live edge.
+        // Its first segment already includes the requested offset.
+        if (!randomPositionPending) video.addEventListener('loadedmetadata', () => {
+          if (isCurrent() && !transcodeBlocked && video.currentTime > 0 && !video.seeking) video.currentTime = 0;
+        }, { once: true });
         video.src = url;
-        video.load();
-        requestCurrentPlayback();
+        sourceAttached();
         return;
       }
-
-      hlsPlayer = new window.Hls({
-        backBufferLength: 90,
-        fragLoadingMaxRetry: 8,
-        fragLoadingRetryDelay: 650,
-        levelLoadingMaxRetry: 8,
-        levelLoadingRetryDelay: 650,
-        manifestLoadingTimeOut: 80000,
-        lowLatencyMode: false,
-        manifestLoadingMaxRetry: 8,
-        manifestLoadingRetryDelay: 650,
-        maxBufferLength: 60,
-        maxMaxBufferLength: 120,
-        startFragPrefetch: true,
-        // This growing playlist already starts at the requested video time.
-        startPosition: 0,
-      });
-      hlsPlayer.on(window.Hls.Events.MEDIA_ATTACHED, () => {
-        if (switchId !== qualitySwitchId) return;
-        hlsPlayer?.loadSource(url);
-      });
-      hlsPlayer.on(window.Hls.Events.MANIFEST_PARSED, () => {
-        if (switchId !== qualitySwitchId || !shouldPlay) return;
-        requestCurrentPlayback();
-      });
-      hlsPlayer.on(window.Hls.Events.ERROR, (_event, data) => {
-        if (!data?.fatal || switchId !== qualitySwitchId) return;
-        const status = data.response?.code || data.networkDetails?.status;
-        if ((status >= 400 && status !== 503) || (activeTranscodeInfo?.hdr && data.type !== window.Hls.ErrorTypes.NETWORK_ERROR)) {
-          blockTranscode(activeTranscodeInfo?.hdr ? 'HDR 转码播放失败，请检查 HEVC 10bit 支持及服务端编码器，或使用原画。' : '转码失败，请重试或使用原画。');
-          return;
-        }
-        showTranscodeOverlay("播放缓冲中，正在重试...");
-        if (data.type === window.Hls.ErrorTypes.NETWORK_ERROR) {
-          hlsPlayer?.startLoad(pendingMediaTime === null ? video.currentTime : 0);
-        } else if (data.type === window.Hls.ErrorTypes.MEDIA_ERROR) {
-          hlsPlayer?.recoverMediaError();
-        } else {
-          window.setTimeout(() => {
-            if (switchId === qualitySwitchId) applyQualityAt?.(quality, getLogicalCurrentTime(), shouldPlay);
-          }, 900);
-        }
-      });
-      hlsPlayer.attachMedia(video);
+      if (Hls?.isSupported()) {
+        startHlsHeartbeat(quality, mediaTimeOffset);
+        hlsPlayer = new Hls({
+          backBufferLength: mobilePlayback ? 15 : 90,
+          fragLoadingMaxRetry: 8,
+          fragLoadingRetryDelay: 650,
+          levelLoadingMaxRetry: 8,
+          levelLoadingRetryDelay: 650,
+          // EVENT playlists grow faster than playback. Always begin at the requested offset.
+          startPosition: 0,
+          lowLatencyMode: false,
+          manifestLoadingTimeOut: 90000,
+          fragLoadingTimeOut: 30000,
+          manifestLoadingMaxRetry: 8,
+          manifestLoadingRetryDelay: 650,
+          maxBufferLength: mobilePlayback ? 24 : 60,
+          maxMaxBufferLength: mobilePlayback ? 48 : 120,
+          startFragPrefetch: true,
+        });
+        let recoveries = 0;
+        let attached = false;
+        let manifestReady = false;
+        hlsPlayer.on(Hls.Events.MEDIA_ATTACHED, () => {
+          attached = true;
+          if (manifestReady) sourceAttached();
+        });
+        hlsPlayer.on(Hls.Events.MANIFEST_PARSED, () => {
+          manifestReady = true;
+          if (attached) sourceAttached();
+        });
+        hlsPlayer.on(Hls.Events.ERROR, (_event, data) => {
+          if (!data?.fatal || !isCurrent() || transcodeBlocked) return;
+          const status = data.response?.code || data.networkDetails?.status;
+          const network = data.type === Hls.ErrorTypes.NETWORK_ERROR;
+          const recoverable = network || (!activeTranscodeInfo?.hdr && data.type === Hls.ErrorTypes.MEDIA_ERROR);
+          if ((status >= 400 && status !== 503) || !recoverable || recoveries >= 2) {
+            blockTranscode(activeTranscodeInfo?.hdr ? 'HDR 转码播放失败，请检查 HEVC 10bit 支持及服务端编码器，或使用原画。' : '转码失败，请重试或使用原画。');
+            return;
+          }
+          recoveries += 1;
+          showTranscodeOverlay("播放缓冲中，正在重试...");
+          if (network) hlsPlayer?.startLoad(video.currentTime);
+          else {
+            watchPlaybackStartup();
+            sourceReady = false;
+            attached = false;
+            hlsPlayer?.recoverMediaError();
+          }
+        });
+        // Begin server-side segment preparation while the media source opens.
+        hlsPlayer.loadSource(url);
+        hlsPlayer.attachMedia(video);
+        return;
+      }
+      // A browser without either native or JavaScript HLS can still play the file directly.
+      applyQualityAt('original', mediaTimeOffset, playbackRequested);
     };
     fallbackOriginalToTranscode = (resumeAt = 0, forcePlay = true) => {
       const quality = fallbackQuality();
@@ -916,35 +1040,56 @@ if (video) {
   }
   video.addEventListener("timeupdate", syncProgressUi);
   video.addEventListener("progress", syncProgressUi);
-  video.addEventListener("durationchange", syncProgressUi);
+  const positionLoadedMedia = () => {
+    if (transcodeBlocked || video.readyState < 1 || !Number.isFinite(video.duration) || video.duration <= 0) return;
+    if (video.dataset.currentQuality === 'original') {
+      totalDuration = video.duration;
+      if (pendingSeekTime !== null) {
+        const destination = initialPosition(pendingSeekTime, totalDuration);
+        pendingSeekTime = null;
+        if (destination > 0) video.currentTime = playableStart(destination, totalDuration);
+      }
+    } else if (randomPositionPending) {
+      // Some files have no container duration even after probing. Use the first
+      // finite playback window only if the server could not supply a full duration.
+      video.currentTime = initialPosition(0, video.duration);
+    }
+  };
+  video.addEventListener("durationchange", () => {
+    positionLoadedMedia();
+    syncProgressUi();
+  });
   video.addEventListener("loadedmetadata", () => {
     if (video.videoWidth && video.videoHeight) shell?.style.setProperty("--video-aspect-ratio", String(video.videoWidth / video.videoHeight));
+    positionLoadedMedia();
+    syncProgressUi();
+  });
+  video.addEventListener("seeked", () => {
+    if (!video.seeking) inFlightPosition = null;
+    if (video.paused || video.readyState >= 3) markPlaybackResponsive();
     syncProgressUi();
   });
   video.addEventListener("canplay", () => {
     if (!playbackRequested) markPlaybackResponsive();
   });
   video.addEventListener("playing", () => {
+    if (!playbackRequested && video.paused) return;
     if (!video.requestVideoFrameCallback) clearPlaybackStartup();
     markPlaybackResponsive();
   });
   video.addEventListener("waiting", schedulePlaybackRecovery);
   video.addEventListener("stalled", schedulePlaybackRecovery);
   video.addEventListener("error", () => {
-    if (transcodeBlocked) return;
-    if (!playbackRequested && video.paused) return;
+    if (transcodeBlocked || !video.error || (!playbackRequested && video.paused)) return;
     if (activeTranscodeInfo?.hdr && video.dataset.currentQuality !== 'original') {
       blockTranscode('HDR 转码播放失败，请使用支持 HEVC 10bit 的浏览器或原画。');
       return;
     }
     if (fallbackOriginalToTranscode(getLogicalCurrentTime(), playbackRequested || !video.paused)) return;
-    if (!mediaLoaded || video.paused || video.ended) return;
-    window.setTimeout(() => {
-      if (!video.paused && !video.ended) applyQualityAt?.(video.dataset.currentQuality || "original", getLogicalCurrentTime(), true);
-    }, 900);
+    blockTranscode('当前画质播放失败，请点击播放重试或手动切换画质。');
   });
-  video.addEventListener("play", syncPlayUi);
   video.addEventListener("play", () => {
+    if (video.paused) return;
     if (transcodeBlocked) { video.pause(); return; }
     void audio.resume();
     syncPlayUi();
@@ -953,17 +1098,16 @@ if (video) {
       applyQualityAt?.(video.dataset.currentQuality, getLogicalCurrentTime(), true);
       return;
     }
-    if (video.dataset.currentQuality !== "original" && activeHlsSession) sendHlsControl("heartbeat");
   });
   video.addEventListener("pause", () => {
     // load()/source replacement also queues pause; it must not cancel pending startup.
     if (!startupPending && !video.error && video.paused) playbackRequested = false;
     syncPlayUi();
-    clearStallRecovery();
     if (video.dataset.currentQuality !== "original" && !playbackRequested) scheduleHlsStop(60000);
   });
   video.addEventListener("ended", () => {
-    if (video.ended && loopToggle?.checked && !transcodeBlocked && applyQualityAt) {
+    if (!video.ended) return;
+    if (loopToggle?.checked && !transcodeBlocked && applyQualityAt) {
       // A seek can make the HLS source start partway through the video.
       applyQualityAt(video.dataset.currentQuality || 'original', 0, true);
       return;
@@ -977,31 +1121,58 @@ if (video) {
     syncVolumeUi();
     syncMuteUi();
   });
-  seekControl?.addEventListener("pointerdown", () => {
-    seekingWithControl = true;
-  });
-  seekControl?.addEventListener("input", () => {
-    seekingWithControl = true;
-    const duration = getLogicalDuration();
-    if (!Number.isFinite(duration) || duration <= 0) return;
-    const nextTime = duration * (Number(seekControl.value) / 1000);
-    if (timeValue) timeValue.textContent = `${formatClock(nextTime)} / ${formatClock(duration)}`;
-    seekTrack?.style.setProperty("--seek-progress", `${Number(seekControl.value) / 10}%`);
-    seekControl.setAttribute("aria-valuetext", `${formatClock(nextTime)} / ${formatClock(duration)}`);
-  });
-  seekControl?.addEventListener("change", () => {
-    const duration = getLogicalDuration();
-    if (Number.isFinite(duration) && duration > 0) {
-      setLogicalCurrentTime(duration * (Number(seekControl.value) / 1000));
-    }
-    seekingWithControl = false;
-    window.requestAnimationFrame(syncProgressUi);
-  });
+  if (seekControl) {
+    let pointer = null;
+    let changed = false;
+    let previewScheduled = false;
+    const beginDrag = () => {
+      if (seekingWithControl) return;
+      clearSeekQueue();
+      seekingWithControl = true;
+      shell?.classList.add('is-scrubbing');
+    };
+    const finishDrag = commit => {
+      if (!seekingWithControl) return;
+      const duration = getLogicalDuration();
+      const shouldSeek = commit && changed && Number.isFinite(duration) && duration > 0;
+      pointer = null;
+      changed = false;
+      seekingWithControl = false;
+      shell?.classList.remove('is-scrubbing');
+      if (shouldSeek) setLogicalCurrentTime(duration * Number(seekControl.value) / seekScale);
+      else syncProgressUi();
+    };
+    seekControl.addEventListener('pointerdown', event => {
+      if (event.isPrimary === false || event.button > 0) return;
+      pointer = event.pointerId;
+      beginDrag();
+    });
+    seekControl.addEventListener('input', () => {
+      beginDrag();
+      changed = true;
+      if (previewScheduled) return;
+      previewScheduled = true;
+      window.requestAnimationFrame(() => {
+        previewScheduled = false;
+        if (!seekingWithControl) return;
+        const duration = getLogicalDuration();
+        const progress = Number(seekControl.value) / seekScale;
+        paintProgress(progress, duration * progress, duration);
+      });
+    });
+    // Native controls differ in whether change precedes or follows pointerup.
+    // Commit once on release, and keep change for keyboard and assistive input.
+    seekControl.addEventListener('change', () => { if (pointer == null) finishDrag(true); });
+    window.addEventListener('pointerup', event => { if (event.pointerId === pointer) finishDrag(true); }, true);
+    window.addEventListener('pointercancel', event => { if (event.pointerId === pointer) finishDrag(false); }, true);
+    window.addEventListener('blur', () => finishDrag(false));
+    document.addEventListener('visibilitychange', () => { if (document.hidden) finishDrag(false); });
+  }
   flatPlayButton?.addEventListener("click", togglePlayback);
   centerAction?.addEventListener("click", togglePlayback);
-  if (stage) bindTouchPlayback(stage, shell?.dataset.videoType !== 'panorama');
+  if (stage) bindTouchPlayback(stage);
   stage?.addEventListener("click", (event) => {
-    if (event.target.closest(playerControlSelector)) return;
+    if (event.defaultPrevented || event.target.closest(playerControlSelector)) return;
     if (shell?.dataset.videoType === "panorama" && event.target.closest("#panoramaCanvas")) return;
     togglePlayback();
   });
@@ -1019,10 +1190,6 @@ if (video) {
       event.preventDefault();
       void toggleFullscreen();
     }
-  });
-  if (seekControl) seekControl.addEventListener("pointerup", () => {
-    seekingWithControl = false;
-    window.requestAnimationFrame(syncProgressUi);
   });
   document.addEventListener('keydown', playbackKeys.down);
   document.addEventListener('keyup', playbackKeys.up);
@@ -1043,6 +1210,17 @@ if (video) {
   syncProgressUi();
   syncPlayUi();
   syncMuteUi();
+  if (randomPage) {
+    window.VideoRecBackRandomPlayer = {
+      position: () => {
+        const duration = getLogicalDuration();
+        return randomPositionPending || !Number.isFinite(duration) || duration <= 0
+          ? randomFraction : clamp(getLogicalCurrentTime() / duration, 0, 1);
+      },
+      feedback: showPlayerFeedback,
+    };
+    applyQualityAt?.(video.dataset.currentQuality || 'original', 0, true);
+  }
 }
 
 const playbackSettings = document.querySelector("[data-playback-settings]");
@@ -1059,12 +1237,16 @@ document.addEventListener("keydown", () => { void audio?.resume(); });
 if (shell?.dataset.videoType === "panorama" && video) {
   queueMicrotask(() => {
     initPanorama().catch(() => {
+      // The canvas covers the entire stage. Remove it before revealing the
+      // flat fallback and retain the same transport, seek and volume controls.
+      document.getElementById("panoramaCanvas")?.remove();
+      shell.dataset.videoType = "flat";
+      stage?.classList.remove("is-panorama", "has-panorama-controls");
       video.classList.remove("hidden-video");
-      video.controls = true;
-      const error = document.createElement("div");
-      error.className = "pano-error";
-      error.textContent = "全景渲染加载失败，已切换为普通播放";
-      document.querySelector(".player-stage")?.append(error);
+      video.classList.add("player");
+      document.querySelector("[data-panorama-hint]")?.remove();
+      syncExposureUi();
+      showPlayerFeedback("全景渲染不可用，已切换为普通播放");
     });
   });
 }
@@ -1092,7 +1274,7 @@ const closePlayerPage = () => {
   }, 0);
 };
 
-const playerMenus = [...document.querySelectorAll('[data-quality-menu], [data-download-menu], [data-player-settings-menu]')];
+const playerMenus = [...document.querySelectorAll('.player-toolbar-actions > details')];
 const downloadStatus = document.querySelector('[data-download-status]');
 document.querySelectorAll('[data-download-quality]').forEach(link => {
   link.addEventListener('click', () => {
@@ -1141,8 +1323,13 @@ if (shell?.dataset.embed === '1' && window.parent !== window) {
     }
   } catch { /* A standalone or cross-origin embed keeps its own controls. */ }
 }
-window.addEventListener("pagehide", () => { setViewportFullscreen(false); clearPlaybackStartup(); stopHlsHeartbeat(true); });
-window.addEventListener("beforeunload", () => stopHlsHeartbeat(true));
+window.addEventListener("pagehide", () => {
+  setViewportFullscreen(false);
+  clearPlaybackStartup();
+  clearSeekQueue();
+  clearBufferingTimer();
+  stopHlsHeartbeat(true);
+});
 document.addEventListener("visibilitychange", () => {
   if (video?.dataset.currentQuality === "original") return;
   if (document.hidden) {
@@ -1150,14 +1337,84 @@ document.addEventListener("visibilitychange", () => {
   } else {
     clearScheduledHlsStop();
     if (activeHlsSession) sendHlsControl("heartbeat");
+    else if (video && mediaLoaded && !video.paused && !video.ended && !transcodeBlocked)
+      applyQualityAt?.(video.dataset.currentQuality, getLogicalCurrentTime(), true);
   }
 });
+
+// Presentation callbacks identify actual frames. Playback-quality counters can
+// stay unchanged for many refreshes when the video feeds a canvas.
+function bindPanoramaFrames(source, draw) {
+  let refresh = null;
+  let callback = null;
+  let lastFrameAt = -Infinity;
+  let callbacksTimely = false;
+  let frameReady = false;
+  let viewChanged = false;
+  const callbackGraceMs = 75;
+  const playing = () => !document.hidden && !source.paused && !source.ended && !source.seeking;
+  const schedule = () => {
+    if (refresh === null && !document.hidden) refresh = window.requestAnimationFrame(render);
+  };
+  const watchFrame = () => {
+    if (callback !== null || !source.requestVideoFrameCallback || !playing()) return;
+    callback = source.requestVideoFrameCallback(now => {
+      callback = null;
+      callbacksTimely = now - lastFrameAt < callbackGraceMs;
+      lastFrameAt = now;
+      frameReady = true;
+      watchFrame();
+      schedule();
+    });
+  };
+  function render(now) {
+    refresh = null;
+    if (document.hidden) return;
+    const running = playing();
+    // Some browsers throttle or omit callbacks for occluded video. Keep a
+    // display clock until callbacks are reliable, including at readyState 2.
+    const fallback = running && (!callbacksTimely || now - lastFrameAt >= callbackGraceMs);
+    const upload = (frameReady || fallback) && !source.seeking &&
+      source.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+    if (upload || viewChanged) draw(upload);
+    frameReady = false;
+    viewChanged = false;
+    if (running) schedule();
+  }
+  const stop = () => {
+    if (callback !== null) source.cancelVideoFrameCallback?.(callback);
+    if (refresh !== null) window.cancelAnimationFrame(refresh);
+    callback = refresh = null;
+    callbacksTimely = frameReady = false;
+    lastFrameAt = -Infinity;
+  };
+  const sync = () => {
+    if (!playing()) stop();
+    if (document.hidden || source.seeking) return;
+    frameReady = true;
+    watchFrame();
+    schedule();
+  };
+  for (const event of ['loadeddata', 'playing', 'canplay', 'seeked', 'pause', 'ended']) {
+    source.addEventListener(event, sync);
+  }
+  source.addEventListener('seeking', stop);
+  source.addEventListener('emptied', stop);
+  document.addEventListener('visibilitychange', sync);
+  window.addEventListener('pagehide', stop);
+  window.addEventListener('pageshow', sync);
+  sync();
+  return () => {
+    viewChanged = true;
+    schedule();
+  };
+}
 
 async function initPanorama() {
   const canvas = document.getElementById("panoramaCanvas");
   if (!canvas) throw new Error("Missing panorama canvas");
 
-  const gl = canvas.getContext("webgl", { antialias: true });
+  const gl = canvas.getContext("webgl", { antialias: false, alpha: false, depth: false });
   if (!gl) throw new Error("WebGL is not available");
 
   if (!canvas.hasAttribute("tabindex")) {
@@ -1188,7 +1445,8 @@ async function initPanorama() {
 
   const texture = gl.createTexture();
   gl.bindTexture(gl.TEXTURE_2D, texture);
-  gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+  // Invert the vertical sampling coordinate in the shader instead of flipping
+  // every full-resolution source frame on upload.
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -1219,10 +1477,12 @@ async function initPanorama() {
 
   const setFov = (next) => {
     fov = clamp(next, 35, 105);
+    requestPanoramaRender();
   };
   const applyViewDelta = (dx, dy, factor = 0.004) => {
     yaw += dx * factor;
     pitch = clamp(pitch - dy * factor, -1.35, 1.35);
+    requestPanoramaRender();
   };
   const distanceBetweenPointers = () => {
     const points = [...pointers.values()];
@@ -1248,7 +1508,7 @@ async function initPanorama() {
   };
   const resize = () => {
     const rect = canvas.parentElement.getBoundingClientRect();
-    const scale = Math.min(window.devicePixelRatio || 1, 2);
+    const scale = Math.min(window.devicePixelRatio || 1, mobilePlayback ? 1.5 : 2);
     const width = Math.max(1, Math.floor(rect.width * scale));
     const height = Math.max(1, Math.floor(rect.height * scale));
     if (canvas.width !== width || canvas.height !== height) {
@@ -1257,6 +1517,7 @@ async function initPanorama() {
     }
     aspect = rect.width / Math.max(1, rect.height);
     gl.viewport(0, 0, width, height);
+    requestPanoramaRender();
   };
 
   const pointerDown = (event) => {
@@ -1293,7 +1554,7 @@ async function initPanorama() {
     if (pointers.size >= 2) {
       moved = true;
       if (twoFingerGesture) {
-        if (!gestureFrame) gestureFrame = requestAnimationFrame(() => { gestureFrame = 0; updateTwoFingerGesture(); });
+        if (!gestureFrame) gestureFrame = window.requestAnimationFrame(() => { gestureFrame = 0; updateTwoFingerGesture(); });
         return;
       }
       const nextDistance = distanceBetweenPointers();
@@ -1331,7 +1592,8 @@ async function initPanorama() {
     if (event.ctrlKey || event.metaKey) return true;
     return Math.abs(dx) < 4 && (event.deltaMode !== WheelEvent.DOM_DELTA_PIXEL || Math.abs(dy) >= 40);
   };
-  window.addEventListener("resize", resize);
+  if (window.ResizeObserver) new window.ResizeObserver(resize).observe(canvas.parentElement);
+  else window.addEventListener("resize", resize);
   canvas.addEventListener("pointerdown", pointerDown);
   canvas.addEventListener("pointermove", pointerMove);
   canvas.addEventListener("pointerup", pointerUp);
@@ -1352,6 +1614,7 @@ async function initPanorama() {
   });
   canvas.addEventListener("click", (event) => {
     event.stopPropagation();
+    if (event.defaultPrevented) return;
     if (moved || Date.now() < suppressClickUntil) {
       event.preventDefault();
       return;
@@ -1360,14 +1623,10 @@ async function initPanorama() {
   });
   stage?.classList.add('has-panorama-controls');
 
-  resize();
-
-  const render = () => {
-    resize();
-    gl.useProgram(program);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, texture);
-    if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA) {
+  gl.useProgram(program);
+  gl.uniform1i(uniforms.texture, 0);
+  requestPanoramaRender = bindPanoramaFrames(video, upload => {
+    if (upload) {
       try {
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
         // The offscreen source video may not receive compositor frame callbacks.
@@ -1394,11 +1653,9 @@ async function initPanorama() {
     gl.uniform1f(uniforms.fov, fov * Math.PI / 180);
     gl.uniform1f(uniforms.aspect, aspect);
     gl.uniform1f(uniforms.exposure, exposure);
-    gl.uniform1i(uniforms.texture, 0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-    requestAnimationFrame(render);
-  };
-  render();
+  });
+  resize();
 }
 
 function createProgram(gl, vertexSource, fragmentSource) {
@@ -1426,26 +1683,11 @@ function compileShader(gl, type, source) {
 
 const vertexShaderSource = `
 attribute vec2 aPosition;
-varying vec2 vUv;
-
-void main() {
-  vUv = aPosition * 0.5 + 0.5;
-  gl_Position = vec4(aPosition, 0.0, 1.0);
-}
-`;
-
-const fragmentShaderSource = `
-precision mediump float;
-
-uniform sampler2D uTexture;
 uniform float uYaw;
 uniform float uPitch;
 uniform float uFov;
 uniform float uAspect;
-uniform float uExposure;
-varying vec2 vUv;
-
-const float PI = 3.141592653589793;
+varying vec3 vRay;
 
 vec3 rotatePitch(vec3 direction, float angle) {
   float c = cos(angle);
@@ -1460,14 +1702,31 @@ vec3 rotateYaw(vec3 direction, float angle) {
 }
 
 void main() {
-  vec2 point = vUv * 2.0 - 1.0;
+  // The unnormalized camera ray is linear across the screen. Rotate just
+  // the four corners, then normalize the interpolated ray per pixel.
   float scale = tan(uFov * 0.5);
-  vec3 direction = normalize(vec3(point.x * scale * uAspect, -point.y * scale, -1.0));
-  direction = rotateYaw(rotatePitch(direction, uPitch), uYaw);
+  vec3 ray = vec3(aPosition.x * scale * uAspect, -aPosition.y * scale, -1.0);
+  vRay = rotateYaw(rotatePitch(ray, uPitch), uYaw);
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+}
+`;
 
+const fragmentShaderSource = `
+#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+uniform sampler2D uTexture;
+uniform float uExposure;
+varying vec3 vRay;
+const float PI = 3.141592653589793;
+
+void main() {
+  vec3 direction = normalize(vRay);
   float lon = atan(direction.x, -direction.z);
   float lat = asin(clamp(direction.y, -1.0, 1.0));
-  vec2 uv = vec2(fract(0.5 + lon / (2.0 * PI)), clamp(0.5 - lat / PI, 0.0, 1.0));
+  vec2 uv = vec2(fract(0.5 + lon / (2.0 * PI)), clamp(0.5 + lat / PI, 0.0, 1.0));
   vec4 color = texture2D(uTexture, uv);
   gl_FragColor = vec4(color.rgb * uExposure, color.a);
 }

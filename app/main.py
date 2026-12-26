@@ -3,8 +3,11 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import re
+import stat
 import time
+import zlib
 from collections import defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +18,8 @@ from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Redirect
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import Template
+from starlette.datastructures import Headers, QueryParams
+from starlette.middleware.gzip import GZipMiddleware
 
 from app.config import (
     Settings,
@@ -38,7 +43,7 @@ from app.db import Database
 from app.dates import archive_datetime, archive_timezone, date_boundary
 from app.thumbnail_errors import describe_thumbnail_error
 from app.formatting import format_bitrate, format_date, format_duration, format_size
-from app.home import home_content, memory_date_values, random_videos
+from app.home import home_content, memory_date_values, random_playback_video, random_videos
 from app.media import (
     build_range_response,
     get_transcode_color,
@@ -87,6 +92,33 @@ def normalize_opener_origin(value: str) -> str | None:
     return f"{parsed.scheme}://{parsed.netloc}"
 
 
+def accepts_gzip(headers: Headers) -> bool:
+    return any(token.strip().lower() == "gzip" for token in headers.get("accept-encoding", "").split(","))
+
+
+class BrowserCompression(GZipMiddleware):
+    """Compress browser resources only. Media streams and byte ranges must pass through unchanged."""
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "")
+        if scope["type"] == "http" and (
+            path.startswith("/static/") or path in {"/timeline-batch", "/home/random", "/random"}
+            or path.endswith("/play")
+        ):
+            headers = Headers(scope=scope)
+            if "range" not in headers and accepts_gzip(headers):
+                return await super().__call__(scope, receive, send)
+        await self.app(scope, receive, send)
+
+
+class BrowserAssets(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 304) and "v" in QueryParams(scope["query_string"]):
+            response.headers["Cache-Control"] = "private, max-age=86400"
+        return response
+
+
 def create_app() -> FastAPI:
     config_dir = Path(os.getenv("APP_CONFIG_DIR", "/config"))
     data_dir = Path(os.getenv("APP_DATA_DIR", "/data"))
@@ -110,7 +142,8 @@ def create_app() -> FastAPI:
     app.state.hdr_recheck_status = {"status": "idle"}
     app.state.portrait_refresh_status = {"status": "idle"}
     app.state.scrolling_refresh_status = {"status": "idle"}
-    app.mount("/static", StaticFiles(directory=BASE_DIR / "static"), name="static")
+    app.add_middleware(BrowserCompression, minimum_size=1024, compresslevel=3)
+    app.mount("/static", BrowserAssets(directory=BASE_DIR / "static"), name="static")
     templates = Jinja2Templates(directory=BASE_DIR / "templates")
     templates.env.globals['flat_thumbnail_layout'] = flat_thumbnail_layout
     templates.env.globals['thumbnail_layout_version'] = THUMBNAIL_LAYOUT_VERSION
@@ -170,7 +203,7 @@ def create_app() -> FastAPI:
                 task.cancel()
 
     @app.get("/home/random")
-    async def home_random(request: Request):
+    def home_random(request: Request):
         raw_ids = request.query_params.get("selected", request.query_params.get("exclude", ""))
         try:
             ids = [int(value) for value in raw_ids.split(",") if value]
@@ -255,17 +288,26 @@ def create_app() -> FastAPI:
         if filters is not None:
             context.update(filters=filters, view_urls=build_view_urls(filters))
 
+        headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no", "Vary": "Accept-Encoding"}
+        if accepts_gzip(request.headers):
+            headers["Content-Encoding"] = "gzip"
+
         async def stream_page():
-            yield template.render(context, page_part="header")
+            # Flush navigation and preloads before waiting for the library query.
+            encoder = zlib.compressobj(level=3, wbits=31) if "Content-Encoding" in headers else None
+            head = template.render(context, page_part="header")
+            yield encoder.compress(head.encode()) + encoder.flush(zlib.Z_SYNC_FLUSH) if encoder else head
             try:
-                yield await asyncio.to_thread(render_index_content, template, context, filters)
+                body = await asyncio.to_thread(render_index_content, template, context, filters)
             except Exception:
                 LOGGER.exception("Page rendering failed after loading shell was sent.")
-                yield templates.get_template("_loading_failure.html").render()
+                body = templates.get_template("_loading_failure.html").render()
+            if encoder:
+                yield await asyncio.to_thread(encoder.compress, body.encode()) + encoder.flush()
+            else:
+                yield body
 
-        return StreamingResponse(stream_page(), media_type="text/html", headers={
-            "Cache-Control": "no-store", "X-Accel-Buffering": "no",
-        })
+        return StreamingResponse(stream_page(), media_type="text/html", headers=headers)
 
     def render_index_content(template: Template, context: dict, filters: dict[str, str] | None) -> str:
         if filters is None:
@@ -280,8 +322,9 @@ def create_app() -> FastAPI:
             timeline_has_more = True
             timeline_next_cursor = timeline_cursor(rows[-1])
         stats = summarize_videos(all_rows)
-        timeline_groups = build_timeline_groups(rows)
-        timeline_rail = build_timeline_rail(all_rows)
+        grouped = filters["view"] in {"timeline", "memories"}
+        timeline_groups = build_timeline_groups(rows) if grouped else []
+        timeline_rail = build_timeline_rail(all_rows) if grouped else []
         return template.render(
             context,
             page_part="content",
@@ -299,12 +342,12 @@ def create_app() -> FastAPI:
             timeline_previous_cursor=timeline_cursor(rows[0]) if rows else None,
             timeline_has_newer=False,
             timeline_batch_url=build_timeline_batch_url(filters),
-            folder_browser=build_folder_browser(all_rows, filters),
-            calendar_model=build_calendar_model(all_rows, filters),
+            folder_browser=build_folder_browser(all_rows, filters) if filters["view"] == "folders" else None,
+            calendar_model=build_calendar_model(all_rows, filters) if filters["view"] == "calendar" else None,
         )
 
     @app.get("/timeline-batch")
-    async def timeline_batch(request: Request):
+    def timeline_batch(request: Request):
         settings = load_settings(config_dir)
         filters = read_filters(request)
         filters["view"] = "timeline"
@@ -728,19 +771,65 @@ def create_app() -> FastAPI:
             headers={"Cache-Control": "private, no-store"},
         )
 
-    @app.get("/video/{video_id}/play", response_class=HTMLResponse)
-    async def play_page(request: Request, video_id: int):
-        settings = load_settings(config_dir)
-        video = await asyncio.to_thread(ensure_tenbit_status, db, video_id)
+    def render_player(request: Request, video, return_url: str, *, random_start: float | None = None):
         return templates.TemplateResponse(
             request,
             "play.html",
             {
                 "video": video,
-                "settings": settings,
-                "embed": request.query_params.get("embed") == "1",
-                "return_url": safe_return_url(request.query_params["return"]) if request.query_params.get("return") else "",
+                "settings": load_settings(config_dir),
+                "playback_document": True,
+                "embed": random_start is None and request.query_params.get("embed") == "1",
+                "return_url": return_url,
+                "random_start": random_start,
             },
+            headers={"Cache-Control": "private, no-store" if random_start is not None else "private, no-cache"},
+        )
+
+    @app.get("/video/{video_id}/play", response_class=HTMLResponse)
+    def play_page(request: Request, video_id: int):
+        target = request.query_params.get("return")
+        return render_player(request, ensure_tenbit_status(db, video_id), safe_return_url(target) if target else "")
+
+    @app.get("/random", response_class=HTMLResponse)
+    def random_page(request: Request, exclude: int | None = None, previous: int | None = None, at: float | None = None):
+        target = safe_return_url(request.query_params.get("return") or "/")
+        if urlsplit(target).path == "/random":
+            target = "/"
+        if exclude is not None and not 0 < exclude <= 2**63 - 1:
+            exclude = None
+        if previous is not None and not 0 < previous <= 2**63 - 1:
+            previous = None
+        # A stale scan may still list a removed file. Retry distinct picks
+        # without walking the whole share when a NAS mount is offline.
+        unavailable = []
+        for _ in range(4):
+            video = random_playback_video(db, exclude, previous, unavailable)
+            if video is None:
+                break
+            video_id = video["id"]
+            unavailable.append(video_id)
+            try:
+                if not Path(video["path"]).is_file():
+                    continue
+            except OSError:
+                continue
+            if video["is_10bit"] is None or not video["duration_seconds"]:
+                try:
+                    video = ensure_tenbit_status(db, video_id, require_duration=True)
+                except HTTPException as error:
+                    if error.status_code != 404:
+                        raise
+                    continue
+                if video["missing"] or video["exclude_random"]:
+                    continue
+            resume = video_id == previous and at is not None and 0 <= at <= 1
+            return render_player(request, video, target, random_start=at if resume else random.random())
+        return templates.TemplateResponse(
+            request, "random_empty.html",
+            {"settings": load_settings(config_dir), "return_url": target, "unavailable": bool(unavailable),
+             "scan_running": is_scan_running(app), "scan_error": app.state.manual_scan_error},
+            headers={"Cache-Control": "private, no-store"},
         )
 
     @app.get("/media/{video_id}")
@@ -748,13 +837,14 @@ def create_app() -> FastAPI:
         video = await asyncio.to_thread(ensure_tenbit_status, db, video_id)
         stream_path = await asyncio.to_thread(resolve_stream_path, video, data_dir, quality)
         media_type = "video/mp4" if quality != "original" else None
-        return build_range_response(request, stream_path, media_type=media_type)
+        return await asyncio.to_thread(build_range_response, request, stream_path, media_type=media_type)
 
     @app.get("/media/{video_id}/playback-info")
     async def playback_info(video_id: int):
         video = await asyncio.to_thread(get_video, db, video_id)
         color = await asyncio.to_thread(get_transcode_color, Path(video["path"]))
-        return JSONResponse({"hdr": color.hdr, "format": color.output_format, "note": color.note},
+        return JSONResponse({"hdr": color.hdr, "format": color.output_format, "note": color.note,
+                             "duration_seconds": video["duration_seconds"]},
                             headers={"Cache-Control": "no-store"})
 
     @app.get("/media/{video_id}/hls/{quality}/{start_ms}/index.m3u8")
@@ -809,21 +899,23 @@ def create_app() -> FastAPI:
         return {"ok": True}
 
     @app.get("/scrolling-thumb/{video_id}.webp")
-    async def scrolling_thumb(video_id: int):
+    def scrolling_thumb(video_id: int):
         video = get_video(db, video_id)
         sequence_path = data_dir / "cache" / f"{video_id}-scrolling.webp"
-        if video["type"] != "flat" or video["thumb_status"] != "ready" or not sequence_path.is_file():
+        if video["type"] != "flat" or video["thumb_status"] != "ready":
             raise HTTPException(status_code=404, detail="Scrolling thumbnail is not ready", headers={"Cache-Control": "no-store"})
         # A dedicated refresh leaves the main cover revision unchanged.
-        return FileResponse(sequence_path, media_type="image/webp", headers={"Cache-Control": "no-cache"})
+        return FileResponse(sequence_path, media_type="image/webp", headers={"Cache-Control": "no-cache"},
+                            stat_result=thumbnail_stat(sequence_path))
 
     @app.get("/thumb/{video_id}.webp")
     async def thumb(request: Request, video_id: int, preview: int = 0):
-        video = get_video(db, video_id)
+        video = await asyncio.to_thread(get_video, db, video_id)
         thumb_path = video["thumb_path"]
-        if video["thumb_status"] != "ready" or not thumb_path or not Path(thumb_path).exists():
+        if video["thumb_status"] != "ready" or not thumb_path:
             raise HTTPException(status_code=404, detail="Thumbnail is not ready")
         selected_path = Path(thumb_path)
+        file_stat = await asyncio.to_thread(thumbnail_stat, selected_path)
         if preview:
             preview_path = data_dir / "cache" / f"{video_id}-preview.webp"
             if not preview_path.exists():
@@ -835,9 +927,11 @@ def create_app() -> FastAPI:
                             LOGGER.exception("Preview thumbnail generation failed for video %s.", video_id)
             if preview_path.exists():
                 selected_path = preview_path
+                file_stat = await asyncio.to_thread(thumbnail_stat, selected_path)
         return FileResponse(
             selected_path,
             media_type="image/webp",
+            stat_result=file_stat,
             headers={"Cache-Control": "public, max-age=31536000, immutable"
                      if request.query_params.get('r') == str(video['thumb_revision']) else "no-cache"},
         )
@@ -1035,9 +1129,19 @@ def get_video(db: Database, video_id: int):
     return row
 
 
-def ensure_tenbit_status(db: Database, video_id: int):
+def thumbnail_stat(path: Path) -> os.stat_result:
+    try:
+        info = path.stat()
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(status_code=404, detail="Thumbnail is not ready", headers={"Cache-Control": "no-store"}) from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise HTTPException(status_code=404, detail="Thumbnail is not ready", headers={"Cache-Control": "no-store"})
+    return info
+
+
+def ensure_tenbit_status(db: Database, video_id: int, *, require_duration: bool = False):
     video = get_video(db, video_id)
-    if video["is_10bit"] is not None:
+    if video["is_10bit"] is not None and (not require_duration or (video["duration_seconds"] or 0) > 0):
         return video
     try:
         probe = probe_video(Path(video["path"]))

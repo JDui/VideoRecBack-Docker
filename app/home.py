@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from random import randrange
 
 from app.db import Database
 from app.dates import archive_now
@@ -9,6 +10,33 @@ from app.dates import archive_now
 def memory_date_values(now: datetime | None = None) -> tuple[str, float]:
     today = archive_now(now)
     return today.strftime("%m-%d"), today.replace(month=1, day=1, hour=0, minute=0, second=0, microsecond=0).timestamp()
+
+
+def random_playback_video(db: Database, current: int | None, preferred: int | None, unavailable: list[int]):
+    # Pick an index position, not a row id. Gaps left by removed files must
+    # not bias the draw. Count and fetch from the same SQLite snapshot.
+    eligible = "FROM videos WHERE missing = 0 AND exclude_random = 0"
+    if unavailable:
+        eligible += " AND id NOT IN (" + ",".join("?" for _ in unavailable) + ")"
+    with db.connect() as conn:
+        conn.execute("BEGIN")
+        if preferred is not None:
+            row = conn.execute("SELECT * " + eligible + " AND id = ?", (*unavailable, preferred)).fetchone()
+            if row is not None:
+                return row
+        candidates = eligible
+        params = list(unavailable)
+        if current is not None:
+            candidates += " AND id != ?"
+            params.append(current)
+        count = conn.execute("SELECT COUNT(*) " + candidates, params).fetchone()[0]
+        if not count:
+            # A library with one playable video can still shuffle its position.
+            return conn.execute("SELECT * " + eligible + " AND id = ?", (*unavailable, current)).fetchone()
+        return conn.execute(
+            "SELECT * FROM videos WHERE id = (SELECT id " + candidates + " LIMIT 1 OFFSET ?)",
+            (*params, randrange(count)),
+        ).fetchone()
 
 
 def random_videos(db: Database, exclude: list[int] | None = None, selected: list[int] | None = None):

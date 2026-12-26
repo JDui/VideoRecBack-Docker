@@ -1,4 +1,14 @@
 (() => {
+  if (location.pathname !== '/random') {
+    for (const link of document.querySelectorAll('[data-random-link]')) {
+      const updateTarget = () => {
+        const source = location.pathname + location.search + location.hash;
+        link.href = source === '/' ? '/random' : '/random?' + new URLSearchParams({ return: source });
+      };
+      updateTarget();
+      link.addEventListener('click', updateTarget);
+    }
+  }
   const syncMenu = menu => {
     if (!menu.matches?.('.filter-menu, .quality-menu')) return;
     const panel = menu.querySelector('.filterbar, .quality-menu-panel');

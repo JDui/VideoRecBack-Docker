@@ -2,7 +2,7 @@
 
 VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线、文件夹、日历、收藏、平面与全景播放。视频列表从 SQLite 读取，封面使用 WebP 缓存，浏览首页和视频库时不遍历原视频目录。
 
-当前源码版本：**2.7.20**，包含页面加载、播放器跳转和界面样式改进，可从源码构建 Docker 镜像；历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。此前的播放器、时间线与封面更新见 [2.7.17 更新记录](docs/release-2.7.17.md)。
+当前源码版本 **2.7.22** 修复了全景视频声音正常但画面更新缓慢的问题。全景画布跟随视频帧刷新，浏览器缺少帧回调时自动改用屏幕刷新。保留完全随机播放、新版播放页和原有时间线布局。可从源码构建 Docker 镜像，历史公开镜像见 [最新版 Release](https://github.com/JDui/VideoRecBack-Docker/releases/latest)。此前的播放器、时间线与封面更新见 [2.7.17 更新记录](docs/release-2.7.17.md)。
 
 ## 页面展示
 
@@ -61,7 +61,7 @@ VideoRecBack 是面向 NAS 视频存档的容器化浏览器，支持时间线�
 ```bash
 git clone https://github.com/JDui/VideoRecBack-Docker.git
 cd VideoRecBack-Docker
-docker build -t videorecback:2.7.20 .
+docker build -t videorecback:2.7.22 .
 ```
 
 ### 2. 创建 Docker Compose 配置
@@ -71,7 +71,7 @@ docker build -t videorecback:2.7.20 .
 ```yaml
 services:
   videorecback:
-    image: videorecback:2.7.20
+    image: videorecback:2.7.22
     container_name: videorecback
     ports:
       - "8080:8080"
@@ -96,11 +96,11 @@ docker compose up -d
 git clone https://github.com/JDui/VideoRecBack-Docker.git
 cd VideoRecBack-Docker
 # 使用 main 分支的当前源码
-docker build -t videorecback:2.7.20 .
+docker build -t videorecback:2.7.22 .
 docker compose up -d
 ```
 
-先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构；需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.20 .`。
+先按上述模板创建 `compose.yaml`。本机构建默认使用 Docker 主机架构，需要跨架构构建时，可用 `docker buildx build --platform linux/amd64 --load -t videorecback:2.7.22 .`。
 
 ## 升级与数据目录
 
@@ -196,6 +196,8 @@ docker compose up -d
 ### 浏览与回忆
 
 - 首页包含随机三个视频、最近记录、收藏、那年今日和影像库概览。随机支持换组；最近记录按文件时间排序，那年今日匹配往年同月同日的文件时间。
+- 首页和主导航的「完全随机」打开 `/random`，从参与随机的全部视频中抽取一条，随机选择起点并尝试自动播放。浏览器限制有声播放时会尝试静音，仍被拦截时可点播放键。
+- 在完全随机页点「换一个」或按 `Tab` 切换视频，按 `~` 或同一键位的反引号返回上一条并从离开时的位置继续。只有一条可用视频时会重新抽取起点。返回键直接回到进入前的页面。
 - 首页、时间线、文件夹、日历、收藏使用统一导航。视频库支持按类型、时长、画幅筛选，切换视图保留筛选条件，可调整封面预览大小。
 - 时间线按 180 条分批加载，密度时间轴基于完整筛选索引，为记录较多的日期分配更多空间，并减弱极端高峰对其他日期的挤压。刻度长度与颜色随每日数量变化，紫色表示较少、红色表示较多，金色小点表示有收藏；支持拖动、方向键、Home/End 和跨批次跳转。
 - 平面封面合成 WebP 拼图：横屏与接近方形的竖屏使用四宫格；显示比例恰好为 9:16、1:2 的竖屏使用三帧横排，其他 3:4 及更窄的竖屏使用四帧横排，竖屏均保留完整画面。已有竖屏封面可通过维护工具的「重载竖屏缩略图」更新。全景封面使用鱼眼球面预览；可选择 480P、576P 或 720P 封面高度。10bit 视频显示标记；根据 FFprobe 色彩传递特性与流附加元数据识别 HDR、HLG、HDR10、HDR10+、Dolby Vision 和 HDR Vivid，无法可靠细分的 PQ 视频标记为 PQ。旧索引会在后台元数据更新时补齐 HDR 分类；带全景标记或接近 2:1 的视频默认识别为全景。
@@ -203,6 +205,8 @@ docker compose up -d
 
 ### 播放与下载
 
+- 视频按原比例占满可用画面。播放时悬浮控件自动隐藏，底边保留进度线。手机轻点画面切换控件，双击暂停或继续。独立播放页右上角的「更多」菜单提供文件信息、下载、视频详细设置和随机参与开关。调整随机参与状态不会改变「那年今日」设置。
+- 拖动进度条时预览目标时间，松手后跳转一次。连续按左右键会累计目标时间。HLS 优先复用已缓冲或可用的区间，超出范围时从新位置转码。
 - 点击封面即可播放。视口至少 1000×600 且宽高比大于 4:3 时，在右侧展开内嵌播放器，默认占可用宽度的 2/3；可拖动分隔条或用键盘调节，左侧列表至少保留 300px、播放器至少保留 420px，Home 或双击恢复默认比例。手机横屏、方屏和竖屏等不满足条件的视口进入完整播放页，关闭后恢复列表位置。
 - 可分别设置平面/全景默认画质，并设置默认音量；播放器可收藏视频、切换画质、全屏和调节播放。播放倍速支持 0.25×–4×，音量支持 0–150%（超过 100% 使用浏览器音频增益，不支持时保持最高 100%）。全景支持拖动、触控板滑动与缩放、触屏双指缩放。
 - 10bit 原画在浏览器无法直接播放时自动切到超清 HLS；播放卡住时尝试恢复当前时间点。HLS 暂停或页面短暂隐藏不会立即删除当前转码流。

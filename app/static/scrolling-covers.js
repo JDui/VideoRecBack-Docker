@@ -7,7 +7,11 @@
   };
   const cycleMs = normalizeCycle(document.body.dataset.scrollingCoverCycleMs ?? 6000);
   const covers = new Map();
+  const visible = new Set();
+  const pane = document.querySelector?.('.library-pane');
+  const coverRoot = pane || document.querySelector?.('[data-home-random]') || document.body;
   let suspended = false;
+  let resumeTimer;
   let mutationObserver;
 
   // Older portrait caches can still be a 2x2 collage. Inspect the cached image
@@ -54,8 +58,9 @@
     style.backgroundPosition = `${-(cover.index % cover.columns) * frameWidth}px ${-Math.floor(cover.index / cover.columns) * frameHeight}px`;
     return true;
   };
-  const canPlay = cover => cover.enabled && cover.loaded && cover.visible &&
-    cover.wrapper.isConnected && !document.hidden && !suspended;
+  const active = cover => cover.enabled && visible.has(cover) && cover.wrapper.isConnected &&
+    !document.hidden && !suspended && resumeTimer === undefined;
+  const canPlay = cover => active(cover) && cover.loaded;
   const schedule = cover => {
     stop(cover);
     if (!canPlay(cover)) {
@@ -82,9 +87,10 @@
   };
   const requestSequence = cover => {
     const source = cover.wrapper.dataset.coverSequenceSrc;
-    if (!source || cover.sequence || !cover.enabled || !cover.visible ||
-        !cover.wrapper.isConnected || document.hidden || suspended) return;
+    if (!source || cover.sequence || !active(cover)) return;
     const sequence = new Image();
+    sequence.decoding = 'async';
+    sequence.fetchPriority = 'low';
     cover.sequence = sequence;
     sequence.onload = () => {
       if (covers.get(cover.wrapper) !== cover || !cover.wrapper.isConnected) return;
@@ -109,6 +115,7 @@
       cover.wrapper.classList.remove('is-scrolling-cover');
       return;
     }
+    if (!active(cover)) return;
     if (!cover.layer) {
       cover.layer = document.createElement('span');
       cover.layer.className = 'scrolling-cover-layer';
@@ -126,9 +133,16 @@
     for (const entry of entries) {
       const cover = covers.get(entry.target);
       if (!cover) continue;
-      cover.visible = entry.isIntersecting;
-      requestSequence(cover);
-      schedule(cover);
+      if (entry.isIntersecting && cover.wrapper.isConnected) {
+        visible.add(cover);
+        sizeObserver?.observe(cover.wrapper);
+        sync(cover);
+      } else {
+        visible.delete(cover);
+        sizeObserver?.unobserve(cover.wrapper);
+        stop(cover);
+        cover.nextFrameAt = 0;
+      }
     }
   }) : null;
   const sizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(entries => {
@@ -140,6 +154,7 @@
 
   const remove = cover => {
     stop(cover);
+    visible.delete(cover);
     visibilityObserver?.unobserve(cover.wrapper);
     sizeObserver?.unobserve(cover.wrapper);
     cover.image.removeEventListener('load', cover.onLoad);
@@ -156,7 +171,7 @@
     const cover = {
       wrapper, image, sprite: image, enabled, cycleMs, columns: 2, rows: 2,
       cycleFactor: 0.92 + Math.random() * 0.16,
-      index: 0, timer: 0, nextFrameAt: 0, loaded: false, visible: !visibilityObserver,
+      index: 0, timer: 0, nextFrameAt: 0, loaded: false,
       sequence: null, sequenceLoaded: false,
     };
     cover.onLoad = () => {
@@ -175,14 +190,23 @@
     covers.set(wrapper, cover);
     image.addEventListener('load', cover.onLoad);
     image.addEventListener('error', cover.onError);
-    visibilityObserver?.observe(wrapper);
-    sizeObserver?.observe(wrapper);
+    if (visibilityObserver) visibilityObserver.observe(wrapper);
+    else {
+      visible.add(cover);
+      sizeObserver?.observe(wrapper);
+    }
     if (image.complete) cover.onLoad();
   };
-  const refresh = (root = document) => {
+  const discover = root => {
     if (root.matches?.(selector)) add(root);
     root.querySelectorAll?.(selector).forEach(add);
+  };
+  const prune = () => {
     for (const cover of covers.values()) if (!cover.wrapper.isConnected) remove(cover);
+  };
+  const refresh = (root = document) => {
+    discover(root);
+    prune();
   };
   window.VideoRecBackScrollingCovers = {
     refresh,
@@ -199,32 +223,48 @@
   };
 
   refresh();
-  // Only child additions/removals matter; image sizing and player classes must
-  // not cause further observer passes.
-  if (enabled || covers.size) {
+  if ((enabled && coverRoot !== document.body) || covers.size) {
     mutationObserver = new MutationObserver(records => {
-      for (const record of records) for (const node of record.addedNodes) refresh(node);
-      for (const cover of covers.values()) if (!cover.wrapper.isConnected) remove(cover);
+      // An appended page can contain hundreds of nodes. Discover each subtree
+      // once and only scan for detached covers after actual removals.
+      for (const record of records) record.addedNodes.forEach(discover);
+      if (records.some(record => !record.addedNodes.length || record.removedNodes.length)) prune();
     });
-    mutationObserver.observe(document.body, { childList: true, subtree: true });
+    mutationObserver.observe(coverRoot, { childList: true, subtree: true });
   }
-  const resume = cover => {
-    requestSequence(cover);
-    schedule(cover);
-  };
-  document.addEventListener('visibilitychange', () => covers.forEach(resume));
-  window.addEventListener('pagehide', () => {
-    suspended = true;
-    covers.forEach(cover => {
+  const pause = () => {
+    for (const cover of visible) {
       stop(cover);
       cover.nextFrameAt = 0;
-    });
+    }
+  };
+  const resume = () => {
+    resumeTimer = undefined;
+    if (document.hidden || suspended) pause();
+    else visible.forEach(sync);
+  };
+  if (enabled && mutationObserver && window.matchMedia?.('(pointer: coarse), (max-width: 700px)').matches) {
+    (pane || window).addEventListener('scroll', () => {
+      if (resumeTimer === undefined) pause();
+      clearTimeout(resumeTimer);
+      resumeTimer = setTimeout(resume, 140);
+    }, { passive: true });
+  }
+  document.addEventListener('visibilitychange', () => {
+    clearTimeout(resumeTimer);
+    resume();
+  });
+  window.addEventListener('pagehide', () => {
+    suspended = true;
+    clearTimeout(resumeTimer);
+    pause();
     mutationObserver?.disconnect();
   });
   window.addEventListener('pageshow', () => {
+    if (!suspended) return;
     suspended = false;
     refresh();
-    mutationObserver?.observe(document.body, { childList: true, subtree: true });
-    covers.forEach(resume);
+    mutationObserver?.observe(coverRoot, { childList: true, subtree: true });
+    resume();
   });
 })();

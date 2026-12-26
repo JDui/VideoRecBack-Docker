@@ -1,8 +1,11 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import mimetypes
+import os
 import re
+import stat
 import subprocess
 import threading
 import time
@@ -11,9 +14,13 @@ from pathlib import Path
 
 from fastapi import HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.thumbnails import VideoToolError
 from app.transcode_color import TranscodeColor, transcode_color
+
+
+LOGGER = logging.getLogger(__name__)
 
 
 def get_transcode_color(source: Path) -> TranscodeColor:
@@ -24,29 +31,33 @@ def get_transcode_color(source: Path) -> TranscodeColor:
 
 
 def build_range_response(request: Request, path: Path, media_type: str | None = None) -> StreamingResponse:
-    if not path.exists() or not path.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file is missing")
-
-    media_type = media_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-    file_size = path.stat().st_size
-    range_header = request.headers.get("range")
-    if not range_header:
-        headers = {"Accept-Ranges": "bytes", "Content-Length": str(file_size)}
-        return StreamingResponse(iter_file(path, 0, file_size - 1), media_type=media_type, headers=headers)
-
-    start, end = parse_range(range_header, file_size)
-    length = end - start + 1
-    headers = {
-        "Accept-Ranges": "bytes",
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
-        "Content-Length": str(length),
-    }
-    return StreamingResponse(
-        iter_file(path, start, end),
-        media_type=media_type,
-        headers=headers,
-        status_code=status.HTTP_206_PARTIAL_CONTENT,
-    )
+    try:
+        handle = path.open("rb")
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError) as exc:
+        raise HTTPException(status_code=404, detail="Video file is missing") from exc
+    try:
+        info = os.fstat(handle.fileno())
+        if not stat.S_ISREG(info.st_mode):
+            raise HTTPException(status_code=404, detail="Video file is missing")
+        file_size = info.st_size
+        range_header = request.headers.get("range")
+        start, end = parse_range(range_header, file_size) if range_header else (0, file_size - 1)
+        headers = {
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(end - start + 1),
+            "X-Accel-Buffering": "no",
+        }
+        if range_header:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        return StreamingResponse(
+            iter_file(handle, start, end),
+            media_type=media_type or mimetypes.guess_type(path.name)[0] or "application/octet-stream",
+            headers=headers, status_code=206 if range_header else 200,
+            background=BackgroundTask(handle.close),
+        )
+    except BaseException:
+        handle.close()
+        raise
 
 
 def parse_range(header: str, file_size: int) -> tuple[int, int]:
@@ -74,16 +85,20 @@ def parse_range(header: str, file_size: int) -> tuple[int, int]:
     return start, min(end, file_size - 1)
 
 
-def iter_file(path: Path, start: int, end: int):
-    with path.open("rb") as handle:
+def iter_file(handle, start: int, end: int):
+    with handle:
         handle.seek(start)
         remaining = end - start + 1
+        # Return the first bytes of a fresh range promptly, then amortize the
+        # thread-pool dispatch for subsequent reads of the same stream.
+        chunk_size = 32 * 1024
         while remaining > 0:
-            chunk = handle.read(min(1024 * 1024, remaining))
+            chunk = handle.read(min(chunk_size, remaining))
             if not chunk:
                 break
             remaining -= len(chunk)
             yield chunk
+            chunk_size = 256 * 1024
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,12 +136,32 @@ HLS_IDLE_TIMEOUT_SECONDS = 90.0
 class HlsJob:
     process: subprocess.Popen
     last_seen: float
+    retiring: bool = False
 
 
 _HLS_JOBS: dict[str, HlsJob] = {}
 _HLS_JOBS_LOCK = threading.Lock()
 _HLS_WATCHDOG_STARTED = False
+_HLS_WATCHDOG_WAKE = threading.Event()
+_HLS_CLEANUP_REQUESTS: dict[Path, int] = {}
+_HLS_RECENT: dict[str, float] = {}
+_HLS_PATH_LOCKS = [threading.Lock() for _ in range(64)]
 _STREAM_CACHE_LOCKS = [threading.Lock() for _ in range(32)]
+
+
+def _hls_path_lock(key: str):
+    # Starting, stopping and evicting one offset must not race each other.
+    return _HLS_PATH_LOCKS[hash(key) % len(_HLS_PATH_LOCKS)]
+
+
+def _video_file_info(source: Path) -> os.stat_result:
+    try:
+        info = source.stat()
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise HTTPException(status_code=404, detail="Video file is missing") from exc
+    if not stat.S_ISREG(info.st_mode):
+        raise HTTPException(status_code=404, detail="Video file is missing")
+    return info
 
 
 def resolve_stream_path(video, data_dir: Path, quality: str) -> Path:
@@ -136,9 +171,6 @@ def resolve_stream_path(video, data_dir: Path, quality: str) -> Path:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stream quality")
 
     source = Path(video["path"])
-    if not source.exists() or not source.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file is missing")
-
     output = stream_cache_path(video, source, data_dir, quality)
     lock_index = int(hashlib.sha1(str(output).encode()).hexdigest(), 16) % len(_STREAM_CACHE_LOCKS)
     lock = _STREAM_CACHE_LOCKS[lock_index]
@@ -158,13 +190,13 @@ def resolve_stream_path(video, data_dir: Path, quality: str) -> Path:
 
 
 def stream_cache_path(video, source: Path, data_dir: Path, quality: str) -> Path:
-    stat = source.stat()
+    info = _video_file_info(source)
     key = "|".join(
         [
             str(video["id"]),
             str(source),
-            str(stat.st_mtime_ns),
-            str(stat.st_size),
+            str(info.st_mtime_ns),
+            str(info.st_size),
             quality,
             "stream-v3-hdr",
         ]
@@ -186,25 +218,30 @@ def resolve_hls_playlist(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid stream quality")
 
     source = Path(video["path"])
-    if not source.exists() or not source.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file is missing")
-
     start_ms = max(0, int(start_ms))
     clean_encoder = normalize_encoder(encoder)
-    color = get_transcode_color(source)
     output_dir = hls_cache_dir(video, source, data_dir, quality, start_ms, clean_encoder)
+    color = get_transcode_color(source)
     playlist = output_dir / "index.m3u8"
-    if hls_playlist_ready(playlist):
-        key = str(output_dir)
-        if hls_playlist_complete(playlist) or hls_job_running(key):
-            touch_hls_job(key)
+    key = str(output_dir)
+    ensure_hls_watchdog()
+    with _hls_path_lock(key):
+        if hls_playlist_ready(playlist) and (hls_job_running(key) or hls_playlist_complete(playlist)):
+            touch_hls_job(key, resume=True)
             return playback_playlist(playlist, color)
-        cleanup_hls_dir(output_dir)
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    cleanup_stream_cache(data_dir / "cache", max_cache_mb)
-    stop_related_hls_jobs(video["id"], quality, except_key=str(output_dir))
-    start_hls_transcode(source, output_dir, STREAM_QUALITIES[quality], start_ms / 1000, clean_encoder, color=color)
+        start_hls_transcode(source, output_dir, STREAM_QUALITIES[quality], start_ms / 1000, clean_encoder, color=color)
+        with _HLS_JOBS_LOCK:
+            _HLS_CLEANUP_REQUESTS[data_dir / "cache"] = max_cache_mb
+            _HLS_RECENT[key] = time.monotonic()
+            # Publish the chosen offset and retire previous jobs atomically.
+            # Termination and pruning must not delay the new first segment.
+            prefix = f"hls-{video['id']}-{quality}-"
+            for other_key, job in _HLS_JOBS.items():
+                path = Path(other_key)
+                if path.parent == output_dir.parent and path.name.startswith(prefix):
+                    job.retiring = other_key != key
+                    if job.retiring:
+                        _HLS_WATCHDOG_WAKE.set()
     return playback_playlist(wait_for_hls_playlist(playlist, output_dir, timeout), color)
 
 
@@ -221,11 +258,9 @@ def resolve_hls_segment(
     if segment not in {"init.mp4", "stream.m3u8"} and not re.fullmatch(r"segment-\d+\.(ts|m4s)", segment):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Invalid HLS segment")
     source = Path(video["path"])
-    if not source.exists() or not source.is_file():
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Video file is missing")
     filename = "index.m3u8" if segment == "stream.m3u8" else segment
     path = hls_cache_dir(video, source, data_dir, quality, max(0, int(start_ms)), normalize_encoder(encoder)) / filename
-    if not path.exists() or not path.is_file():
+    if not path.is_file():
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="HLS segment is not ready")
     touch_hls_job(str(path.parent))
     return path
@@ -239,13 +274,13 @@ def hls_cache_dir(
     start_ms: int,
     encoder: str = "libx264_ultrafast",
 ) -> Path:
-    stat = source.stat()
+    info = _video_file_info(source)
     key = "|".join(
         [
             str(video["id"]),
             str(source),
-            str(stat.st_mtime_ns),
-            str(stat.st_size),
+            str(info.st_mtime_ns),
+            str(info.st_size),
             quality,
             normalize_encoder(encoder),
             str(max(0, int(start_ms))),
@@ -265,24 +300,27 @@ def start_hls_transcode(
     *, color: TranscodeColor | None = None,
 ) -> None:
     key = str(output_dir)
-    ensure_hls_watchdog()
     with _HLS_JOBS_LOCK:
         job = _HLS_JOBS.get(key)
         if job and job.process.poll() is None:
             job.last_seen = time.time()
+            job.retiring = False
             return
 
-        cleanup_hls_dir(output_dir)
-        output_dir.mkdir(parents=True, exist_ok=True)
+    # The caller owns this offset's lock. Do not serialize unrelated videos
+    # behind directory I/O or process creation.
+    cleanup_hls_dir(output_dir)
+    output_dir.mkdir(parents=True, exist_ok=True)
 
-        color = color or get_transcode_color(source)
-        command = build_hls_command(source, output_dir, quality, start_at, encoder, color=color)
-        process = subprocess.Popen(
-            command,
-            cwd=output_dir,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+    color = color or get_transcode_color(source)
+    command = build_hls_command(source, output_dir, quality, start_at, encoder, color=color)
+    process = subprocess.Popen(
+        command,
+        cwd=output_dir,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    with _HLS_JOBS_LOCK:
         _HLS_JOBS[key] = HlsJob(process, time.time())
 
 
@@ -348,6 +386,8 @@ def build_hls_command(
         f"{int(quality.bitrate.rstrip('M')) * 2}M",
         "-pix_fmt",
         pixel_format,
+        "-force_key_frames",
+        f"expr:gte(t,n_forced*{quality.segment_seconds})",
         "-g",
         str(quality.segment_seconds * 30),
         "-sc_threshold",
@@ -402,29 +442,24 @@ def playback_playlist(playlist: Path, color: TranscodeColor) -> Path:
 
 
 def wait_for_hls_playlist(playlist: Path, output_dir: Path, timeout: float) -> Path:
-    deadline = time.time() + max(0.1, timeout)
+    deadline = time.monotonic() + max(0.1, timeout)
     key = str(output_dir)
-    while time.time() < deadline:
-        if hls_playlist_ready(playlist):
-            if hls_playlist_complete(playlist) or hls_job_running(key):
-                touch_hls_job(key)
-                return playlist
+    delay = 0.025
+    while time.monotonic() < deadline:
         with _HLS_JOBS_LOCK:
             job = _HLS_JOBS.get(key)
-            exited = job is not None and job.process.poll() is not None
-        if exited and not hls_playlist_ready(playlist):
-            cleanup_hls_dir(output_dir)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="HLS transcode failed before producing a playable segment",
-            )
-        if exited and hls_playlist_ready(playlist) and not hls_playlist_complete(playlist):
-            cleanup_hls_dir(output_dir)
-            raise HTTPException(
-                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail="HLS transcode stopped before finishing the playlist",
-            )
-        time.sleep(0.2)
+            running = job is not None and job.process.poll() is None
+            retired = job is not None and job.retiring
+        if not retired and hls_playlist_ready(playlist) and (running or hls_playlist_complete(playlist)):
+            touch_hls_job(key)
+            return playlist
+        if retired or job is None:
+            # A superseded seek must release its HTTP worker immediately.
+            raise HTTPException(status_code=409, detail="HLS stream was stopped")
+        if not running:
+            raise HTTPException(status_code=500, detail="HLS transcode failed before producing a playable playlist")
+        time.sleep(delay)
+        delay = min(0.2, delay * 1.25)
     raise HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail="HLS stream is still preparing",
@@ -437,9 +472,12 @@ def normalize_encoder(encoder: str) -> str:
 
 def hls_job_key(video, data_dir: Path, quality: str, start_ms: int, encoder: str) -> str:
     source = Path(video["path"])
-    if not source.exists() or not source.is_file():
-        return ""
-    return str(hls_cache_dir(video, source, data_dir, quality, max(0, int(start_ms)), normalize_encoder(encoder)))
+    try:
+        return str(hls_cache_dir(video, source, data_dir, quality, max(0, int(start_ms)), normalize_encoder(encoder)))
+    except HTTPException as exc:
+        if exc.status_code == 404:
+            return ""
+        raise
 
 
 def record_hls_heartbeat(video, data_dir: Path, quality: str, start_ms: int, encoder: str = "libx264_ultrafast") -> None:
@@ -449,10 +487,14 @@ def record_hls_heartbeat(video, data_dir: Path, quality: str, start_ms: int, enc
     touch_hls_job(key)
 
 
-def touch_hls_job(key: str) -> None:
+def touch_hls_job(key: str, *, resume: bool = False) -> None:
     with _HLS_JOBS_LOCK:
         job = _HLS_JOBS.get(key)
+        if resume or job or key in _HLS_RECENT:
+            _HLS_RECENT[key] = time.monotonic()
         if job and job.process.poll() is None:
+            if resume:
+                job.retiring = False
             job.last_seen = time.time()
 
 
@@ -468,36 +510,29 @@ def stop_hls_transcode(video, data_dir: Path, quality: str, start_ms: int, encod
         stop_hls_job(key)
 
 
-def stop_hls_job(key: str) -> None:
-    with _HLS_JOBS_LOCK:
-        job = _HLS_JOBS.pop(key, None)
-    path = Path(key)
-    if not job:
-        return
-    if job.process.poll() is not None:
-        playlist = path / "index.m3u8"
-        if not hls_playlist_complete(playlist):
+def stop_hls_job(key: str, expected: HlsJob | None = None) -> None:
+    with _hls_path_lock(key):
+        with _HLS_JOBS_LOCK:
+            job = _HLS_JOBS.get(key)
+            if not job or (expected and job is not expected):
+                return
+            running = job.process.poll() is None
+            if expected and running and not job.retiring and time.time() - job.last_seen <= HLS_IDLE_TIMEOUT_SECONDS:
+                return
+            del _HLS_JOBS[key]
+        path = Path(key)
+        # Check before signalling the encoder. FFmpeg can also write ENDLIST
+        # while terminating a partially generated stream.
+        complete = hls_playlist_complete(path / "index.m3u8")
+        if running:
+            job.process.terminate()
+            try:
+                job.process.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                job.process.kill()
+                job.process.wait()
+        if not complete:
             cleanup_hls_dir(path)
-        return
-    job.process.terminate()
-    try:
-        job.process.wait(timeout=2)
-    except subprocess.TimeoutExpired:
-        job.process.kill()
-    if not hls_playlist_complete(path / "index.m3u8"):
-        cleanup_hls_dir(path)
-
-
-def stop_related_hls_jobs(video_id: object, quality: str, except_key: str = "") -> None:
-    prefix = f"hls-{video_id}-{quality}-"
-    with _HLS_JOBS_LOCK:
-        keys = [
-            key
-            for key, job in _HLS_JOBS.items()
-            if key != except_key and Path(key).name.startswith(prefix) and job.process.poll() is None
-        ]
-    for key in keys:
-        stop_hls_job(key)
 
 
 def cleanup_hls_dir(path: Path) -> None:
@@ -514,57 +549,80 @@ def cleanup_hls_dir(path: Path) -> None:
 
 def ensure_hls_watchdog() -> None:
     global _HLS_WATCHDOG_STARTED
-    if _HLS_WATCHDOG_STARTED:
-        return
-    _HLS_WATCHDOG_STARTED = True
+    with _HLS_JOBS_LOCK:
+        if _HLS_WATCHDOG_STARTED:
+            return
+        _HLS_WATCHDOG_STARTED = True
     thread = threading.Thread(target=hls_watchdog_loop, name="hls-watchdog", daemon=True)
     thread.start()
 
 
 def hls_watchdog_loop() -> None:
+    next_cleanup = 0.0
+    cleanup_after_playback: dict[Path, int] = {}
     while True:
         now = time.time()
-        stale_keys: list[str] = []
+        tick = time.monotonic()
+        stale: dict[str, HlsJob] = {}
+        pending: dict[Path, int] = {}
         with _HLS_JOBS_LOCK:
-            for key, job in list(_HLS_JOBS.items()):
-                if job.process.poll() is not None:
-                    stale_keys.append(key)
-                elif now - job.last_seen > HLS_IDLE_TIMEOUT_SECONDS:
-                    stale_keys.append(key)
-        for key in stale_keys:
-            stop_hls_job(key)
-        time.sleep(1.0)
+            for key, job in _HLS_JOBS.items():
+                if job.retiring or job.process.poll() is not None or now - job.last_seen > HLS_IDLE_TIMEOUT_SECONDS:
+                    stale[key] = job
+            for key, seen in list(_HLS_RECENT.items()):
+                if tick - seen > HLS_IDLE_TIMEOUT_SECONDS:
+                    del _HLS_RECENT[key]
+            # The first pass avoids all active offsets, including the last one
+            # watched. Enforce the limit once more when those paths go idle.
+            if not _HLS_RECENT and cleanup_after_playback:
+                for cache_dir, max_mb in cleanup_after_playback.items():
+                    _HLS_CLEANUP_REQUESTS.setdefault(cache_dir, max_mb)
+                cleanup_after_playback.clear()
+            if _HLS_CLEANUP_REQUESTS and tick >= next_cleanup:
+                pending = _HLS_CLEANUP_REQUESTS.copy()
+                _HLS_CLEANUP_REQUESTS.clear()
+                if _HLS_RECENT:
+                    cleanup_after_playback.update(pending)
+                next_cleanup = tick + 30
+        for key, job in stale.items():
+            try:
+                stop_hls_job(key, job)
+            except OSError:
+                LOGGER.exception("Could not retire HLS job %s", key)
+        for cache_dir, max_mb in pending.items():
+            try:
+                cleanup_stream_cache(cache_dir, max_mb)
+            except OSError:
+                LOGGER.exception("Could not prune stream cache %s", cache_dir)
+        _HLS_WATCHDOG_WAKE.wait(1.0)
+        _HLS_WATCHDOG_WAKE.clear()
 
 
 def hls_playlist_ready(playlist: Path) -> bool:
-    if not playlist.exists() or playlist.stat().st_size == 0:
-        return False
     try:
-        lines = playlist.read_text(encoding="utf-8", errors="ignore").splitlines()
+        # EVENT playlists can grow to thousands of lines. Only the init map
+        # and first complete segment are needed to start playback.
+        with playlist.open(encoding="utf-8", errors="ignore") as lines:
+            for raw in lines:
+                line = raw.strip()
+                if line.startswith('#EXT-X-MAP:'):
+                    match = re.search(r'URI="([^"]+)"', line)
+                    if not match or match.group(1) != "init.mp4" or (playlist.parent / "init.mp4").stat().st_size == 0:
+                        return False
+                if re.fullmatch(r"segment-\d+\.(ts|m4s)", line):
+                    return (playlist.parent / line).stat().st_size > 0
     except OSError:
         return False
-    for line in lines:
-        if line.startswith('#EXT-X-MAP:'):
-            match = re.search(r'URI="([^"]+)"', line)
-            if not match or match.group(1) != "init.mp4":
-                return False
-            init = playlist.parent / "init.mp4"
-            if not init.exists() or init.stat().st_size == 0:
-                return False
-    for line in lines:
-        if not re.fullmatch(r"segment-\d+\.(ts|m4s)", line):
-            continue
-        segment = playlist.parent / line
-        if segment.exists() and segment.stat().st_size > 0:
-            return True
     return False
 
 
 def hls_playlist_complete(playlist: Path) -> bool:
-    if not playlist.exists() or playlist.stat().st_size == 0:
-        return False
     try:
-        return "#EXT-X-ENDLIST" in playlist.read_text(encoding="utf-8", errors="ignore")
+        # FFmpeg always appends ENDLIST last, even for a long EVENT playlist.
+        with playlist.open("rb") as handle:
+            size = handle.seek(0, os.SEEK_END)
+            handle.seek(max(0, size - 64))
+            return handle.read().rstrip().endswith(b"#EXT-X-ENDLIST")
     except OSError:
         return False
 
@@ -631,21 +689,19 @@ def cleanup_stream_cache(cache_dir: Path, max_cache_mb: int = 4096, now: float |
     entries: list[tuple[float, int, Path]] = []
     total_size = 0
     with _HLS_JOBS_LOCK:
-        active_paths = {Path(key).resolve(strict=False) for key, job in _HLS_JOBS.items() if job.process.poll() is None}
+        active_paths = _HLS_JOBS.keys() | _HLS_RECENT.keys()
     if stream_dir.exists():
         for path in stream_dir.glob("stream-*.mp4"):
-            if not path.is_file():
+            if path.name.endswith(".tmp.mp4") or not path.is_file():
                 continue
-            size = path.stat().st_size
-            total_size += size
-            entries.append((path.stat().st_mtime, size, path))
+            info = path.stat()
+            total_size += info.st_size
+            entries.append((info.st_mtime, info.st_size, path))
         for path in stream_dir.glob("hls-*"):
-            if not path.is_dir():
+            if str(path) in active_paths or path.is_symlink() or not path.is_dir():
                 continue
-            resolved = path.resolve(strict=False)
-            if resolved in active_paths:
-                continue
-            size = sum(child.stat().st_size for child in path.glob("*") if child.is_file())
+            with os.scandir(path) as files:
+                size = sum(child.stat().st_size for child in files if child.is_file(follow_symlinks=False))
             total_size += size
             entries.append((path.stat().st_mtime, size, path))
 
@@ -654,17 +710,17 @@ def cleanup_stream_cache(cache_dir: Path, max_cache_mb: int = 4096, now: float |
         if total_size <= max_bytes:
             break
         if path.is_dir():
-            for child in path.glob("*"):
-                if child.is_file():
-                    child.unlink(missing_ok=True)
-            try:
-                path.rmdir()
-            except OSError:
-                continue
+            key = str(path)
+            with _hls_path_lock(key):
+                with _HLS_JOBS_LOCK:
+                    if key in _HLS_JOBS or key in _HLS_RECENT:
+                        continue
+                cleanup_hls_dir(path)
+                if path.exists():
+                    continue
         else:
             path.unlink(missing_ok=True)
         total_size -= size
         deleted += 1
 
-    cache_dir.mkdir(parents=True, exist_ok=True)
     return deleted

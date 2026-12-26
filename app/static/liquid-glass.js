@@ -2,7 +2,7 @@
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
   const animations = new Set();
   const tracks = [];
-  const releases = [];
+  const pressed = new Set();
 
   const easing = getComputedStyle(document.documentElement).getPropertyValue("--ease-enter").trim();
   const animate = (element, frames, duration) => {
@@ -63,6 +63,7 @@
       link.addEventListener("pointerenter", () => { if (matchMedia("(hover: hover)").matches) move(link); });
       link.addEventListener("focus", () => move(link));
       link.addEventListener("pointerdown", () => move(link));
+      link.addEventListener("pointercancel", () => move(selected()));
       if (link.getAttribute("href").startsWith("#")) link.addEventListener("click", reflectSelection);
     });
     container.addEventListener("pointerleave", () => move(selected()));
@@ -78,18 +79,26 @@
   document.querySelectorAll(surfaceSelector).forEach(register);
   document.querySelectorAll("button.glass-surface, a.glass-surface, summary.glass-surface").forEach(element => {
     element.classList.add("glass-interactive");
-    const release = () => element.classList.remove("glass-pressed");
-    releases.push(release);
+    const release = () => {
+      if (pressed.delete(element)) element.classList.remove("glass-pressed");
+    };
+    const press = () => {
+      pressed.add(element);
+      element.classList.add("glass-pressed");
+    };
     element.addEventListener("pointerdown", event => {
-      if (!element.disabled && event.button === 0 && !motion.matches) element.classList.add("glass-pressed");
+      if (!element.disabled && event.button === 0 && !motion.matches) press();
     });
     element.addEventListener("keydown", event => {
-      if (event.key === " " && !element.disabled && !motion.matches) element.classList.add("glass-pressed");
+      if (event.key === " " && !element.disabled && !motion.matches) press();
     });
     element.addEventListener("keyup", release);
     element.addEventListener("blur", release);
   });
-  const releaseAll = () => releases.forEach(release => release());
+  const releaseAll = () => {
+    for (const element of pressed) element.classList.remove("glass-pressed");
+    pressed.clear();
+  };
   window.addEventListener("pointerup", releaseAll, { passive: true });
   window.addEventListener("pointercancel", releaseAll, { passive: true });
   window.addEventListener("blur", releaseAll);
@@ -104,6 +113,7 @@
     filterMenu.open = false;
     filterMenu.querySelector('summary').focus();
   });
+  const touchMenus = matchMedia('(pointer: coarse)');
   const nativeMenus = CSS.supports("interpolate-size: allow-keywords") && CSS.supports("transition-behavior: allow-discrete") && CSS.supports("selector(details::details-content)");
   if (!nativeMenus) document.querySelectorAll(".filter-menu, .quality-menu").forEach(details => {
     const trigger = details.querySelector("summary");
@@ -115,7 +125,7 @@
       const current = getComputedStyle(panel);
       const from = menuAnimation?.playState === "running" ? { opacity: current.opacity, transform: current.transform } : { opacity: reverse ? 1 : 0, transform: reverse ? "none" : "translateY(-4px)" };
       menuAnimation?.cancel();
-      return animate(panel, [from, { opacity: reverse ? 0 : 1, transform: reverse ? "translateY(-4px)" : "none" }], reverse ? 140 : 200);
+      return animate(panel, [from, { opacity: reverse ? 0 : 1, transform: reverse ? "translateY(-4px)" : "none" }], touchMenus.matches ? 110 : (reverse ? 140 : 200));
     };
     details.addEventListener("toggle", () => {
       if (!details.open) { menuAnimation?.cancel(); menuAnimation = null; closing = false; return; }

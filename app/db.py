@@ -78,6 +78,7 @@ CREATE INDEX IF NOT EXISTS idx_videos_visible_timeline ON videos(missing, mtime 
 CREATE INDEX IF NOT EXISTS idx_videos_visible_type_timeline ON videos(missing, type, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_videos_visible_favorite_timeline ON videos(missing, favorite, mtime DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_videos_missing ON videos(missing);
+CREATE INDEX IF NOT EXISTS idx_videos_random ON videos(missing, exclude_random, id) WHERE missing = 0 AND exclude_random = 0;
 CREATE INDEX IF NOT EXISTS idx_videos_favorite ON videos(favorite, mtime DESC);
 CREATE INDEX IF NOT EXISTS idx_videos_type ON videos(type);
 CREATE INDEX IF NOT EXISTS idx_videos_folder ON videos(folder);

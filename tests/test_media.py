@@ -1,14 +1,13 @@
+import asyncio
 import os
+import threading
 from pathlib import Path
 from types import SimpleNamespace
+
 import pytest
-from app.transcode_color import TranscodeColor
+from fastapi import HTTPException
 
-
-@pytest.fixture(autouse=True)
-def sdr_fixture_metadata(monkeypatch):
-    monkeypatch.setattr("app.media.get_transcode_color", lambda source: TranscodeColor())
-
+from app import media
 from app.media import (
     HlsJob,
     STREAM_QUALITIES,
@@ -24,6 +23,17 @@ from app.media import (
     resolve_stream_path,
     stop_hls_transcode,
 )
+from app.transcode_color import TranscodeColor
+
+
+@pytest.fixture(autouse=True)
+def sdr_fixture_metadata(monkeypatch):
+    monkeypatch.setattr(media, "get_transcode_color", lambda source: TranscodeColor())
+    # Unit tests control encoder lifetimes and must not leave a watchdog
+    # scanning temporary directories after pytest has removed them.
+    monkeypatch.setattr(media, "ensure_hls_watchdog", lambda: None)
+    monkeypatch.setattr(media, "_HLS_RECENT", {})
+    monkeypatch.setattr(media, "_HLS_CLEANUP_REQUESTS", {})
 
 
 def test_parse_range_open_ended():
@@ -36,6 +46,23 @@ def test_parse_range_suffix():
 
 def test_parse_range_clamps_end():
     assert parse_range("bytes=10-120", 100) == (10, 99)
+
+
+def test_range_response_returns_small_first_chunk_then_full_range(tmp_path):
+    source = tmp_path / "video.mp4"
+    data = bytes(range(256)) * 1300
+    source.write_bytes(data)
+    response = media.build_range_response(SimpleNamespace(headers={"range": "bytes=8-310007"}), source)
+
+    async def collect():
+        return [chunk async for chunk in response.body_iterator]
+
+    chunks = asyncio.run(collect())
+    assert response.status_code == 206
+    assert response.headers["content-range"] == f"bytes 8-310007/{len(data)}"
+    assert response.headers["content-length"] == "310000"
+    assert [len(chunk) for chunk in chunks[:2]] == [32 * 1024, 256 * 1024]
+    assert b"".join(chunks) == data[8:310008]
 
 
 def test_generate_stream_cache_uses_expected_low_quality_command(monkeypatch, tmp_path):
@@ -108,6 +135,7 @@ def test_build_hls_command_starts_at_requested_time(tmp_path):
     assert "independent_segments" in command[command.index("-hls_flags") + 1]
     assert "-g" in command
     assert command[command.index("-g") + 1] == "60"
+    assert command[command.index("-force_key_frames") + 1] == "expr:gte(t,n_forced*2)"
     assert str(output_dir / "segment-%05d.ts") in command
 
 
@@ -132,6 +160,7 @@ def test_resolve_hls_playlist_waits_for_first_segment(monkeypatch, tmp_path):
     video = {"id": 7, "path": str(source)}
 
     def start_hls(source_path, output_dir, quality, start_at, encoder="libx264_ultrafast", **kwargs):
+        output_dir.mkdir(parents=True)
         segment = output_dir / "segment-00000.ts"
         segment.write_bytes(b"segment")
         (output_dir / "index.m3u8").write_text(
@@ -145,6 +174,31 @@ def test_resolve_hls_playlist_waits_for_first_segment(monkeypatch, tmp_path):
 
     assert playlist.name == "index.m3u8"
     assert playlist.parent.name.startswith("hls-7-low-12345-")
+
+
+def test_new_seek_retires_previous_job_without_waiting_for_cleanup(monkeypatch, tmp_path):
+    source = tmp_path / "video.mp4"
+    source.write_bytes(b"source")
+    video = {"id": 7, "path": str(source)}
+    previous = hls_cache_dir(video, source, tmp_path, "high", 0)
+    job = HlsJob(SimpleNamespace(poll=lambda: None), 0)
+    monkeypatch.setattr(media, "_HLS_JOBS", {str(previous): job})
+    monkeypatch.setattr(media, "_HLS_WATCHDOG_WAKE", threading.Event())
+    monkeypatch.setattr(media, "cleanup_stream_cache", lambda *_: pytest.fail("cleanup blocked a seek"))
+
+    def start(command, *, cwd, **kwargs):
+        (cwd / "segment-00000.ts").write_bytes(b"first")
+        (cwd / "index.m3u8").write_text("#EXTM3U\n#EXTINF:2,\nsegment-00000.ts\n")
+        return SimpleNamespace(poll=lambda: None)
+
+    monkeypatch.setattr(media.subprocess, "Popen", start)
+    current = resolve_hls_playlist(video, tmp_path, "high", start_ms=2000, timeout=0.1)
+    assert current.is_file()
+    assert job.retiring and media._HLS_WATCHDOG_WAKE.is_set()
+    assert media._HLS_CLEANUP_REQUESTS == {tmp_path / "cache": 4096}
+    with pytest.raises(HTTPException) as stopped:
+        media.wait_for_hls_playlist(previous / "index.m3u8", previous, timeout=0.1)
+    assert stopped.value.status_code == 409
 
 
 def test_resolve_hls_playlist_rebuilds_orphaned_partial_playlist(monkeypatch, tmp_path):

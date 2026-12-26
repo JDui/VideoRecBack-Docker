@@ -1,9 +1,9 @@
 <style>
-  html[data-page-pending] { background:#f3f5f8; }
+  html[data-page-pending] { background:{% if playback_document|default(false) %}#090a0d{% else %}#f3f5f8{% endif %}; }
   html[data-page-pending] body:not([data-intranet-preflight]) { visibility:hidden; }
-  html[data-page-pending] .site-header { visibility:visible; }
+  html[data-page-pending]:not(:has(link[data-app-style]:not([data-ready]))) .site-header { visibility:visible; }
   .page-loader { position:fixed; inset:0; z-index:10000; padding:28px clamp(16px,3vw,44px); box-sizing:border-box; background:linear-gradient(145deg,#eaf0f8,#f3f5f8 75%); color:#596679; font:14px "MiSans VF",MiSans,system-ui,sans-serif; opacity:1; transition:opacity 160ms ease; pointer-events:auto; }
-  .page-loader.is-leaving { opacity:0; }
+  .page-loader.is-leaving { opacity:0; pointer-events:none; }
   .page-loader.is-navigation { inset:0 0 auto; height:3px; padding:0; overflow:hidden; background:transparent; pointer-events:none; }
   .page-loader.is-navigation::before { content:""; display:block; width:40%; height:100%; background:#007aff; animation:loader-progress 1.2s cubic-bezier(.4,0,.2,1) infinite; }
   html:has(.site-header) .page-loader { top:var(--site-header-height); }
@@ -18,9 +18,9 @@
   .page-loader[data-layout="library"] .loader-grid { grid-template-columns:repeat(auto-fit,minmax(min(var(--card-size,176px),100%),1fr)); }
   .page-loader[data-layout="settings"] .loader-grid { grid-template-columns:190px minmax(0,1fr); }
   .page-loader[data-layout="settings"] .loader-tile { aspect-ratio:auto; height:280px; }
-  .page-loader[data-layout="player"] .loader-grid { grid-template-columns:1fr; max-width:1100px; margin:auto; }
-  .page-loader[data-layout="player"] .loader-tile { aspect-ratio:16/9; }
-  .page-loader[data-layout="player"] .loader-tile:nth-child(n+2), .page-loader[data-layout="settings"] .loader-tile:nth-child(n+3) { display:none; }
+  .page-loader[data-layout="player"]:not(.is-navigation) { display:grid; place-content:center; justify-items:center; background:#090a0d; color:#d6dae2; }
+  .page-loader[data-layout="player"] :is(.loader-grid, .loader-header), .page-loader[data-layout="settings"] .loader-tile:nth-child(n+3) { display:none; }
+  @media(pointer:coarse) { .loader-tile { animation:none; background:rgba(255,255,255,.42); } }
   @keyframes loader-shimmer { from { background-position:100% 0; } to { background-position:-100% 0; } }
   @keyframes loader-progress { from { transform:translateX(-100%); } to { transform:translateX(350%); } }
   @keyframes loader-spin { to { transform:rotate(360deg); } }
@@ -49,7 +49,8 @@
     clearTimeout(hideTimer);
     clearTimeout(showTimer);
     const url = new URL(target, location.href);
-    loader.dataset.layout = url.pathname === '/settings' ? 'settings' : url.pathname.startsWith('/video/') ? 'player' : url.pathname === '/library' || url.searchParams.has('view') ? 'library' : 'home';
+    const playback = url.pathname === '/random' || url.pathname.endsWith('/play');
+    loader.dataset.layout = url.pathname === '/settings' ? 'settings' : playback ? 'player' : url.pathname === '/library' || url.searchParams.has('view') ? 'library' : 'home';
     loader.classList.toggle('is-navigation', navigation);
     loader.classList.remove('is-leaving');
     if (!navigation) document.documentElement.dataset.pagePending = '1';
@@ -76,7 +77,8 @@
     if (revealed) callback();
     else window.addEventListener('videorecback:ready', callback, { once: true });
   };
-  window.VideoRecBackLoading = { show, hide, fail, whenReady, hold: () => holds++, release: () => { holds = Math.max(0, holds - 1); if (!holds && document.readyState !== 'loading') requestAnimationFrame(() => requestAnimationFrame(hide)); } };
+  const revealWhenReady = () => { if (ready && !holds) requestAnimationFrame(hide); };
+  window.VideoRecBackLoading = { show, hide, fail, whenReady, hold: () => holds++, release: () => { holds = Math.max(0, holds - 1); revealWhenReady(); } };
   show();
   document.addEventListener('DOMContentLoaded', async () => {
     if (failed || document.body.dataset.intranetPreflight === '1') return;
@@ -95,18 +97,18 @@
         link.addEventListener('load', resolve, { once: true });
         link.addEventListener('error', reject, { once: true });
       })));
-      for (const source of scripts) {
-        await new Promise((resolve, reject) => {
-          const script = document.createElement('script');
-          script.src = source.src;
-          if (source.dataset.module) script.type = 'module';
-          script.onload = resolve;
-          script.onerror = reject;
-          document.body.append(script);
-        });
-      }
+      // Layout code needs the active styles. Queue scripts together in document order.
+      await Promise.all(scripts.map(source => new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.async = false;
+        if (source.dataset.module) script.type = 'module';
+        script.src = source.src;
+        script.onload = resolve;
+        script.onerror = reject;
+        document.body.append(script);
+      })));
       ready = true;
-      requestAnimationFrame(() => requestAnimationFrame(hide));
+      revealWhenReady();
     } catch {
       fail();
       const retry = document.createElement('button');

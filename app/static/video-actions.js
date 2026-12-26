@@ -49,7 +49,7 @@
         item.dataset.excludeMemories = result.exclude_memories ? '1' : '0';
       }
       try { sessionStorage.removeItem('videorecback-home-random'); } catch {}
-      announce(excludeMemories === undefined ? '已从随机视频中排除' :
+      announce(excludeMemories === undefined ? (excludeRandom ? '已从随机视频中排除' : '已恢复参与随机视频') :
         excludeRandom ? '已排除随机视频与每日回忆' : '已恢复参与随机视频与每日回忆');
       return result;
     } catch {

@@ -18,14 +18,6 @@ let pendingReturnPosition = null;
 let inlinePlayerCard = null;
 let inlinePlayerSource = null;
 
-const timelineCache = (() => {
-  try {
-    return JSON.parse(timelineRoot?.dataset.timelineCache || "{}");
-  } catch {
-    return {};
-  }
-})();
-
 const currentTimelineSection = () => {
   return timelineRoot?.dataset.currentPage || document.querySelector("[data-timeline-point]")?.id || "";
 };
@@ -46,8 +38,20 @@ const capturePanePosition = (preferredCard = null) => {
   // The gallery already tracks its visible row; reuse it when saving position.
   const currentCard = gallery
     ? section?.querySelector('.asset-card[data-video-id]') : null;
-  const anchor = visible(preferredCard) ? preferredCard : visible(currentCard) ? currentCard : paneRect &&
-    [...libraryPane.querySelectorAll('.asset-card[data-video-id]')].find(visible);
+  let anchor = visible(preferredCard) ? preferredCard : visible(currentCard) ? currentCard : null;
+  if (!anchor && paneRect) {
+    // The library uses rows in reading order. Skip rows above the pane without
+    // measuring every card when the current section is stale or unavailable.
+    const cards = libraryPane.querySelectorAll('.asset-card[data-video-id]');
+    let low = 0;
+    let high = cards.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (anchorElement(cards[middle]).getBoundingClientRect().bottom <= paneRect.top) low = middle + 1;
+      else high = middle;
+    }
+    if (visible(cards[low])) anchor = cards[low];
+  }
   return {
     scrollTop: libraryPane?.scrollTop || 0,
     sectionId,
@@ -58,12 +62,13 @@ const capturePanePosition = (preferredCard = null) => {
   };
 };
 
+const findLibraryCard = id => /^\d+$/.test(id)
+  ? libraryPane.querySelector(`.asset-card[data-video-id="${id}"]`) : null;
 const restorePanePosition = (position) => {
   if (!libraryPane || !position) return;
   const sectionId = position.sectionId || position.activeSection;
   const section = sectionId ? document.getElementById(sectionId) : null;
-  const anchor = position.videoId && [...libraryPane.querySelectorAll('.asset-card[data-video-id]')]
-    .find(card => card.dataset.videoId === String(position.videoId));
+  const anchor = findLibraryCard(position.videoId);
   if (anchor) {
     libraryPane.scrollTop += anchorElement(anchor).getBoundingClientRect().top - libraryPane.getBoundingClientRect().top - Number(position.videoOffset || 0);
   } else if (!section) {
@@ -79,8 +84,7 @@ const restorePanePosition = (position) => {
 const focusSourceCard = (videoId) => {
   if (!videoId || !libraryPane) return;
   window.VideoRecBackLoading.whenReady(() => {
-    const card = [...libraryPane.querySelectorAll('.asset-card[data-video-id]')]
-      .find(item => item.dataset.videoId === videoId);
+    const card = findLibraryCard(videoId);
     (card || document.querySelector('#library-query'))?.focus({ preventScroll: true });
   });
 };
@@ -202,26 +206,25 @@ window.addEventListener("videorecback:player-closed", () => requestAnimationFram
 document.addEventListener("visibilitychange", refreshAfterScan);
 
 if (previewSize) {
-  const savedSize = localStorage.getItem("videorecback-card-size") || previewSize.value;
-  previewSize.value = savedSize;
-  document.documentElement.style.setProperty("--card-size", `${savedSize}px`);
-  previewSize.addEventListener("input", () => {
+  try { previewSize.value = localStorage.getItem("videorecback-card-size") || previewSize.value; } catch {}
+  const applySize = () => {
     document.documentElement.style.setProperty("--card-size", `${previewSize.value}px`);
-    localStorage.setItem("videorecback-card-size", previewSize.value);
+  };
+  applySize();
+  previewSize.addEventListener("input", applySize);
+  previewSize.addEventListener("change", () => {
+    try { localStorage.setItem("videorecback-card-size", previewSize.value); } catch {}
   });
 }
 
 let revealObserver = null;
+const allowReveal = "IntersectionObserver" in window &&
+  !window.matchMedia("(prefers-reduced-motion: reduce), (pointer: coarse)").matches;
 
 const registerRevealTargets = (root = document) => {
-  if (!shell) return;
+  if (!shell || !allowReveal) return;
   const targets = [...root.querySelectorAll(".asset-item:not(.is-visible), .folder-tile:not(.is-visible)")];
   if (!targets.length) return;
-  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  if (reducedMotion || !("IntersectionObserver" in window)) {
-    for (const target of targets) target.classList.add("is-visible");
-    return;
-  }
   shell.classList.add("is-reveal-ready");
   targets.forEach((target, index) => {
     target.style.setProperty("--reveal-delay", `${Math.min(index % 10, 9) * 18}ms`);
@@ -407,6 +410,7 @@ const openPlayerPage = (card) => {
 let longPressTimer = null;
 let longPressCard = null;
 let longPressTriggered = false;
+window.addEventListener("pagehide", () => window.clearTimeout(longPressTimer));
 
 const toggleMenuFavorite = async (card, desired = card.dataset.favoriteState !== '1') => {
   if (card.dataset.favoritePending === '1') return;
@@ -451,14 +455,19 @@ document.addEventListener("keydown", event => {
 });
 
 document.addEventListener("pointerdown", (event) => {
-  const card = eventCard(event);
-  if (card && event.button === 0) pendingReturnPosition = { card, position: capturePanePosition(card) };
+  // A touch that becomes a scroll never needs a playback return position.
+  const card = event.pointerType === "mouse" && event.button === 0 && eventCard(event);
+  pendingReturnPosition = card ? { card, position: capturePanePosition(card) } : null;
 }, { passive: true });
 
 document.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (event.target.closest?.("[data-random-link]")) {
+    saveReturnState(capturePanePosition());
+    return;
+  }
   const card = eventCard(event);
   if (!card) return;
-  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (longPressTriggered && card === longPressCard) {
     event.preventDefault();
     longPressTriggered = false;
@@ -597,6 +606,8 @@ if (timelineLoadSentinel && "IntersectionObserver" in window) {
 }
 
 if (timelineRail && libraryPane && !timelineRoot?.hasAttribute("data-timeline-gallery")) {
+  let timelineCache = {};
+  try { timelineCache = JSON.parse(timelineRoot?.dataset.timelineCache || "{}"); } catch {}
   const marks = [...timelineRail.querySelectorAll(".timeline-jump-mark")];
   let sections = [...document.querySelectorAll("[data-timeline-section]")];
   let points = [...document.querySelectorAll("[data-timeline-point]")];

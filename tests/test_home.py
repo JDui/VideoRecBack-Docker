@@ -175,6 +175,7 @@ def test_home_and_library_share_navigation_without_duplicate_library_actions(mon
         home = client.get("/")
         assert '/static/site-shell.css?' in home.text
         assert 'href="/" aria-current="page"' in home.text
+        assert home.text.count('href="/random" data-random-link') == 2
         for path, view in [("/library", "timeline"), ("/?view=folders", "folders"), ("/?view=calendar", "calendar"), ("/?view=favorites", "favorites"), ("/library?view=calendar&type=flat&duration=long", "calendar")]:
             page = client.get(path)
             assert page.status_code == 200
@@ -184,6 +185,7 @@ def test_home_and_library_share_navigation_without_duplicate_library_actions(mon
             header = re.search(r'<header class="site-header">(.*?)</header>', page.text, re.S).group(1)
             assert 'href="/"' in header and '>首页</a>' in header
             navigation = re.search(r'<nav class="site-navigation"[^>]*>(.*?)</nav>', header, re.S).group(1)
+            assert 'href="/random" data-random-link' in navigation
             links = re.findall(r'<a href="([^"]*)"([^>]*)>([^<]*)</a>', navigation)
             assert [label for _, _, label in links] == ["首页", "时间线", "文件夹", "日历", "收藏"]
             active_links = [(url, label) for url, attrs, label in links if 'aria-current="page"' in attrs]

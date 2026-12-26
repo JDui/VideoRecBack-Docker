@@ -1,5 +1,6 @@
 const randomGrid = document.querySelector('[data-home-random]');
 const shuffleButton = document.querySelector('[data-home-shuffle]');
+const shuffleLabel = shuffleButton?.querySelector('[data-shuffle-label]') || shuffleButton;
 const feedback = document.querySelector('[data-home-feedback]');
 const scanForm = document.querySelector('[data-home-scan-form]');
 const scanButton = document.querySelector('[data-home-scan-button]');
@@ -30,7 +31,7 @@ const restoreHomeRandom = async (validateCurrent = false) => {
     if ([2, 3].includes(cached?.version) && Array.isArray(cached.ids) && cached.ids.length
         && cached.ids.length <= 3 && cached.ids.every(id => typeof id === 'string' && /^\d+$/.test(id))) ids = cached.ids;
   } catch {}
-  if (!ids) return;
+  if (!ids || (!validateCurrent && ids.join(',') === homeRandomIds().join(','))) return;
   const requestId = ++homeRandomRequestId;
   try {
     const response = await fetch(`/home/random?selected=${encodeURIComponent(ids.join(','))}`, { cache: 'no-store', signal: AbortSignal.timeout(5000) });
@@ -96,6 +97,7 @@ randomGrid?.addEventListener('keydown', event => {
 });
 let homeLongPressTimer;
 let homeLongPressCard;
+window.addEventListener('pagehide', () => clearTimeout(homeLongPressTimer));
 randomGrid?.addEventListener('touchstart', event => {
   clearTimeout(homeLongPressTimer);
   homeLongPressCard = null;
@@ -127,7 +129,7 @@ shuffleButton?.addEventListener('click', async () => {
   const ids = homeRandomIds();
   const requestId = ++homeRandomRequestId;
   shuffleButton.disabled = true;
-  shuffleButton.textContent = '加载中';
+  shuffleLabel.textContent = '加载中';
   randomGrid.style.minHeight = randomGrid.getBoundingClientRect().height + 'px';
   randomGrid.setAttribute('aria-busy', 'true');
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -138,16 +140,12 @@ shuffleButton?.addEventListener('click', async () => {
     if (!response.ok) throw new Error('Random videos unavailable');
     const result = await response.json();
     if (typeof result.html !== 'string') throw new Error('Invalid random videos');
-    const template = document.createElement('template');
-    template.innerHTML = result.html;
-    const preload = [...template.content.querySelectorAll('img')].map(image => {
-      const loaded = new Image(); loaded.src = image.src;
-      return loaded.decode().catch(() => {});
-    });
-    await Promise.race([Promise.all(preload), new Promise(resolve => setTimeout(resolve, 1200))]);
+    // Start fetching the new cards now without waiting for the slowest cover.
+    const incoming = document.createElement('div');
+    incoming.innerHTML = result.html;
     await outgoing?.finished;
     if (requestId !== homeRandomRequestId) return;
-    randomGrid.replaceChildren(template.content);
+    randomGrid.replaceChildren(...incoming.children);
     outgoing?.cancel();
     if (!reduced) await Promise.all([...randomGrid.children].map((card, index) => card.animate(
       [{ opacity: 0, transform: 'translateY(6px)' }, { opacity: 1, transform: 'none' }],
@@ -159,7 +157,7 @@ shuffleButton?.addEventListener('click', async () => {
     feedback.textContent = '加载失败，请重试。';
   } finally {
     shuffleButton.disabled = homeRandomIds().length === 0;
-    shuffleButton.textContent = '换一组';
+    shuffleLabel.textContent = '换一组';
     outgoing?.cancel();
     randomGrid.removeAttribute('aria-busy');
     randomGrid.style.removeProperty('min-height');
@@ -167,7 +165,7 @@ shuffleButton?.addEventListener('click', async () => {
 });
 
 document.addEventListener('click', event => {
-  const link = event.target.closest('[data-home-video]');
+  const link = event.target.closest('[data-home-video], [data-random-link]');
   if (!link || event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   try {
     sessionStorage.setItem('videorecback-home-scroll', JSON.stringify({
@@ -185,7 +183,9 @@ try {
     if (state) window.VideoRecBackLoading.whenReady(() => {
       window.scrollTo(0, Number(state.top ?? state));
       const section = document.getElementById(state.section)?.closest('section') || document;
-      const link = [...section.querySelectorAll('[data-home-video]')].find(item => item.dataset.homeVideo === state.videoId);
+      const link = state.videoId
+        ? [...section.querySelectorAll('[data-home-video]')].find(item => item.dataset.homeVideo === state.videoId)
+        : section.querySelector('[data-random-link]');
       link?.focus({ preventScroll: true });
     });
   }
@@ -235,7 +235,8 @@ scanForm?.addEventListener('submit', async event => {
   await pollScan();
 });
 
-pollScan();
+// The streamed page already carries the current scan state. The shared header
+// monitors a running scan and dispatches completion events.
 window.setInterval(pollScan, 10000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) pollScan(); });
 

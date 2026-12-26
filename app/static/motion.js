@@ -21,6 +21,10 @@
     departure = null;
   };
   const reveal = () => {
+    if (matchMedia('(pointer: coarse)').matches) {
+      animate(document.querySelector('.page'), [{ opacity: .92 }, { opacity: 1 }], 110);
+      return;
+    }
     animate(document.querySelector('.page'), [{ opacity: .92 }, { opacity: 1 }], 160);
     [...document.querySelectorAll('.home-section, .detail-panel')].slice(0, 4).forEach((section, index) => {
       animate(section, [{ opacity: .85, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], 200, 'enter', { delay: index * 16, fill: 'backwards' });

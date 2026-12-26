@@ -163,10 +163,14 @@ def test_panorama_play_page_includes_hls_overlay_and_progress(monkeypatch, tmp_p
         response = client.get("/video/1/play")
 
     assert response.status_code == 200
-    assert "/static/vendor/hls.min.js" in response.text
+    assert "/static/vendor/hls.min.js" not in response.text
+    assert "/static/player.js" in response.text
+    assert "/static/player-ui.css" in response.text
+    assert "/static/archive-ui.css" not in response.text
     assert 'data-transcode-overlay hidden' in response.text
     assert 'data-seek-control' in response.text
-    assert "progress-strip" in response.text
+    assert 'id="panoramaCanvas"' in response.text
+    assert 'data-edge-progress' in response.text
     assert 'data-quality-menu' in response.text
     assert 'data-quality-option="ultra">超清' in response.text
     assert 'data-quality-option="low">高清' in response.text

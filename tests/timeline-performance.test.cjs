@@ -83,6 +83,7 @@ function fixture(specifications = Array.from({ length: 12 }, () => ({}))) {
     card.id = `timeline-video-${id}`;
     const link = new Element({ videoId: id, favoriteState: spec.favorite ? '1' : '0', favoriteRevision: '0' });
     link.parentElement = card;
+    link.closest = selector => selector.includes('.timeline-video') ? card : null;
     const button = new Element({ favoriteState: link.dataset.favoriteState });
     const mark = new Element();
     card.selectors.set('.asset-card', link);
@@ -291,11 +292,12 @@ test('saving a visible row reuses its anchor without scanning the entire library
 });
 
 test('saving position falls back to a visible card when the tracked row is stale', () => {
-  const f = fixture();
-  f.scrollTo(8, 30);
+  const f = fixture(Array.from({ length: 2000 }, () => ({})));
+  f.scrollTo(1500, 30);
   f.timelineRoot.dataset.currentPage = 'timeline-video-1';
   const position = f.capture();
-  assert.equal(position.videoId, '9');
+  assert.equal(position.videoId, '1501');
   assert.equal(position.videoOffset, -30);
   assert.equal(f.stats.paneScans, 1);
+  assert.ok(f.stats.geometryReads < 48, 'Stale anchors should not measure every preceding card');
 });

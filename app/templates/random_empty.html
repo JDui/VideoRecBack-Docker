@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% from "_assets.html" import stylesheet %}
+{% block title %}完全随机 - {{ settings.site_title }}{% endblock %}
+{% block body_class %}home-page{% endblock %}
+{% block head %}{{ stylesheet('/static/site-shell.css?v=3') }}{% endblock %}
+{% block chrome %}
+  {% from '_site_nav.html' import site_nav with context %}
+  {{ site_nav('random') }}
+{% endblock %}
+{% block content %}
+  <section class="random-empty">
+    {% if unavailable %}
+    <h1>暂时无法读取抽到的视频</h1>
+    <p>请检查视频目录是否在线。如果文件已经移动，请重新扫描视频库。</p>
+    <a href="{{ return_url }}" data-restore-source>返回</a>
+    <a class="random-play-link" href="/random?return={{ return_url|urlencode }}">重新抽取</a>
+    {% else %}
+    <h1>暂无可随机播放的视频</h1>
+    <p>请检查视频目录并重新扫描，或在播放页的「更多」菜单中恢复视频参与随机。</p>
+    <a href="{{ return_url }}" data-restore-source>返回</a>
+    <a class="random-play-link" href="/library">打开时间线</a>
+    {% endif %}
+  </section>
+{% endblock %}

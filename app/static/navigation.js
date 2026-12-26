@@ -19,10 +19,10 @@
     const link = event.target.closest('a[href]');
     if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
     const url = new URL(link.href, location.href);
-    if (url.origin !== location.origin || !/^\/(?:$|library$|settings$|video\/\d+(?:\/play)?$)/.test(url.pathname)) return;
+    if (url.origin !== location.origin || !/^\/(?:$|library$|random$|settings$|video\/\d+(?:\/play)?$)/.test(url.pathname)) return;
     if (url.pathname === location.pathname && url.search === location.search && url.hash) return;
     event.preventDefault();
-    if (url.href === location.href) return;
+    if (url.href === location.href && url.pathname !== '/random') return;
     if (link.hasAttribute('data-restore-source')) {
       try { sessionStorage.setItem('videorecback-returning-from-player', '1'); } catch {}
     }

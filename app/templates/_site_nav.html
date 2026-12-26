@@ -5,6 +5,7 @@
       <a class="site-brand" href="/">{{ settings.site_title }}</a>
       <nav class="site-navigation" aria-label="主导航">
         <a href="/" {% if active == 'home' %}aria-current="page"{% endif %}>首页</a>
+        <a class="site-random" href="/random" data-random-link {% if active == 'random' %}aria-current="page"{% endif %} title="完全随机" aria-label="完全随机">{{ icon('shuffle') }}<span>完全随机</span></a>
         {% for view, label in [('timeline', '时间线'), ('folders', '文件夹'), ('calendar', '日历'), ('favorites', '收藏')] %}
           <a href="{{ library_urls[view] if library_urls else ('/library' if view == 'timeline' else '/library?view=' ~ view) }}" {% if active == view or (active == 'library' and view == 'timeline') %}aria-current="page"{% endif %}>{{ label }}</a>
         {% endfor %}

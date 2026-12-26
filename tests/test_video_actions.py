@@ -190,6 +190,46 @@ def test_failed_transcode_does_not_leave_partial_download_and_can_retry(video_ap
         assert client.get('/video/1/download?quality=low').content == b"complete"
 
 
+def test_random_playback_draw_switch_resume_and_empty_library(video_app, monkeypatch):
+    monkeypatch.setattr("app.main.random.random", lambda: 0.375)
+    with video_app.state.db.connect() as conn:
+        conn.execute("UPDATE videos SET duration_seconds = 100, exclude_random = (id > 3), missing = (id = 3)")
+    with TestClient(video_app) as client:
+        response = client.get("/random", params={"exclude": 1, "return": "/library?view=calendar#day"})
+        assert response.status_code == 200
+        assert "no-store" in response.headers["cache-control"]
+        assert 'data-video-id="2"' in response.text
+        assert 'data-random-start="0.375"' in response.text
+        assert 'data-random-next' in response.text
+        assert 'data-return-url="/library?view=calendar#day"' in response.text
+        assert 'data-player-random' in response.text
+        previous = client.get("/random?exclude=2&previous=1&at=0.62&embed=1")
+        assert 'data-video-id="1"' in previous.text and 'data-random-start="0.62"' in previous.text
+        assert 'data-embed="0"' in previous.text
+        client.post("/video/1/participation", data={"exclude_random": 1})
+        only = client.get("/random?exclude=2&previous=1&at=0.62&return=//external.test")
+        assert 'data-video-id="2"' in only.text and 'data-random-start="0.375"' in only.text
+        assert 'data-return-url="/library"' in only.text
+        client.post("/video/2/participation", data={"exclude_random": 1})
+        empty = client.get("/random?return=/random")
+        assert '暂无可随机播放的视频' in empty.text and 'data-random-start=' not in empty.text
+        assert 'href="/" data-restore-source' in empty.text
+        assert 'data-random-start=' not in client.get("/video/1/play").text
+
+
+def test_random_playback_skips_stale_paths_and_probes_missing_duration(video_app, monkeypatch):
+    from app.thumbnails import ProbeResult
+
+    monkeypatch.setattr("app.main.probe_video", lambda path: ProbeResult(90, 640, 360, 8, "h264"))
+    with video_app.state.db.connect() as conn:
+        conn.execute("UPDATE videos SET exclude_random = (id > 2)")
+        source = conn.execute("SELECT path FROM videos WHERE id = 1").fetchone()[0]
+    Path(source).unlink()
+    with TestClient(video_app) as client:
+        response = client.get("/random?previous=1&at=0.25")
+        assert 'data-video-id="2"' in response.text and 'data-duration="90.0"' in response.text
+
+
 def test_player_download_menu_is_available_in_full_and_embedded_players(video_app):
     with TestClient(video_app) as client:
         for suffix in ('', '?embed=1'):

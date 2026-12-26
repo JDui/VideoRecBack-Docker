@@ -40,7 +40,11 @@ class Element {
   closest(selector) { return selector.split(',').some(item => this.matches.has(item.trim())) ? this : null; }
 }
 
-function fixture({ backward = 12, forward = 21, loop = '1', rate = 1.5, embedded = false, nativeFullscreen = 'unsupported', parentExpansion = true } = {}) {
+function fixture({
+  backward = 12, forward = 21, loop = '1', rate = 1.5, embedded = false,
+  nativeFullscreen = 'unsupported', parentExpansion = true, randomStart,
+  defaultQuality = 'original', duration = '120', rejectAudible = false,
+} = {}) {
   let now = 1000;
   let timerId = 0;
   const timers = new Map();
@@ -55,19 +59,26 @@ function fixture({ backward = 12, forward = 21, loop = '1', rate = 1.5, embedded
     canPlayType: () => '',
     load() { this.currentTime = 0; this.ended = false; this.error = null; },
     pause() { this.paused = true; this.emit('pause'); },
-    play() { this.playCalls++; this.paused = false; return Promise.resolve(); },
+    play() {
+      this.playCalls++;
+      if (rejectAudible && !this.muted) return Promise.reject({ name: 'NotAllowedError' });
+      this.paused = false;
+      return Promise.resolve();
+    },
   });
-  const shell = new Element({ videoType: 'flat', videoBitDepth: '8', duration: '120', defaultQuality: 'original', embed: embedded ? '1' : '0' });
+  const shell = new Element({ videoType: 'flat', videoBitDepth: '8', duration, defaultQuality, randomStart, embed: embedded ? '1' : '0' });
   const stage = new Element();
   const body = new Element();
   const button = new Element();
   const loopToggle = Object.assign(new Element(), { checked: true });
   const fullscreenToggle = new Element();
+  const seekControl = Object.assign(new Element({}, ['input']), { max: '10000', value: '0' });
   const seekButtons = [new Element({ seekStep: String(-backward) }), new Element({ seekStep: String(forward) })];
-  const qualityButtons = ['original', 'ultra', 'low'].map(qualityOption => new Element({ qualityOption }));
+  const qualityButtons = ['original', 'ultra', 'low', 'high'].map(qualityOption => new Element({ qualityOption }));
   const elements = new Map([
     ['.player-shell', shell], ['.player-stage', stage], ['[data-flat-play]', button],
     ['[data-loop-toggle]', loopToggle], ['[data-fullscreen-toggle]', fullscreenToggle],
+    ['[data-seek-control]', seekControl],
   ]);
   const document = new Element();
   Object.assign(document, {
@@ -190,6 +201,54 @@ test('skip buttons accumulate while the original source awaits metadata', () => 
   assert.equal(f.video.currentTime, 30);
 });
 
+test('random playback retries muted and reports the actual position after a seek', async () => {
+  const f = fixture({ randomStart: '0.25', rejectAudible: true, duration: '0' });
+  await flush();
+  assert.equal(f.video.playCalls, 2);
+  assert.equal(f.video.muted, true);
+  assert.equal(f.video.paused, false);
+  assert.equal(f.window.VideoRecBackRandomPlayer.position(), 0.25);
+  f.video.emit('loadedmetadata');
+  assert.equal(f.video.currentTime, 30);
+  f.key('ArrowRight');
+  f.video.emit('durationchange');
+  assert.equal(f.window.VideoRecBackRandomPlayer.position(), 51 / 120);
+});
+
+test('random HLS playback starts at the requested offset in the configured quality', async () => {
+  const f = fixture({ randomStart: '0.75', defaultQuality: 'low' });
+  await flush();
+  assert.match(f.instances[0].url, /\/hls\/low\/90000\//);
+  f.instances[0].handlers.manifest();
+  assert.equal(f.video.playCalls, 1);
+  f.video.currentTime = 6;
+  assert.equal(f.window.VideoRecBackRandomPlayer.position(), 0.8);
+});
+
+test('focused seek range accumulates key repeats and a drag replaces pending seeks on release', async () => {
+  const f = fixture(); f.ready(30);
+  const target = f.document.querySelector('[data-seek-control]');
+  f.video.seeking = true;
+  for (const key of ['ArrowRight', 'ArrowRight', 'ArrowLeft']) {
+    assert.ok(f.key(key, { target }).defaultPrevented);
+    f.video.emit('timeupdate');
+  }
+  assert.equal(target.value, '5000');
+  await f.advance(110);
+  assert.equal(f.video.currentTime, 60);
+  f.key('ArrowLeft', { target });
+  target.emit('pointerdown', { pointerId: 1 });
+  target.value = '7500';
+  target.emit('input');
+  target.emit('change');
+  f.video.emit('timeupdate');
+  assert.equal(target.value, '7500');
+  assert.equal(f.video.currentTime, 60);
+  f.window.emit('pointerup', { pointerId: 1 });
+  await f.advance(150);
+  assert.equal(f.video.currentTime, 90);
+});
+
 test('HLS skip buttons use the seekable range and retain the latest target while loading', async () => {
   const f = fixture();
   f.ready(60);
@@ -208,7 +267,7 @@ test('HLS skip buttons use the seekable range and retain the latest target while
   assert.equal(f.video.currentTime, 9);
 
   f.seekButtons[1].emit('click');
-  await flush();
+  await f.advance(110);
   assert.match(f.instances[1].url, /\/hls\/ultra\/90000\//);
   assert.equal(f.instances[1].config.startPosition, 0);
   f.video.currentTime = 0;
@@ -217,10 +276,30 @@ test('HLS skip buttons use the seekable range and retain the latest target while
   f.seekButtons[1].emit('click');
   f.seekButtons[0].emit('click');
   f.video.emit('loadedmetadata');
-  await flush();
+  assert.equal(f.instances.length, 2);
+  await f.advance(110);
   assert.equal(f.instances.length, 3);
   assert.match(f.instances[2].url, /\/hls\/ultra\/99000\//);
   assert.equal(f.instances[2].config.startPosition, 0);
+});
+
+test('HLS buffering keeps the active stream and a burst of backward seeks only starts the final stream', async () => {
+  const f = fixture(); f.ready(60);
+  f.qualityButtons[3].emit('click');
+  await flush();
+  const [active] = f.instances;
+  active.handlers.manifest();
+  f.video.readyState = 2;
+  f.video.emit('playing');
+  f.video.emit('waiting');
+  f.video.emit('stalled');
+  await f.advance(13000);
+  assert.equal(active.destroyed, undefined);
+  f.key('ArrowLeft'); f.key('ArrowLeft'); f.key('ArrowLeft');
+  assert.equal(f.instances.length, 1);
+  await f.advance(120);
+  assert.equal(f.instances.length, 2);
+  assert.match(f.instances[1].url, /\/hls\/high\/24000\//);
 });
 
 test('short Space press toggles playback once on release', async () => {

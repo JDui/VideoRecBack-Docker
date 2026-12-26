@@ -9,12 +9,14 @@
       window.history.replaceState(window.history.state, "", pageUrl.toString());
     </script>
     {% endif %}
-    {{ stylesheet('/static/styles.css?v=2.7.11&revision=4', blocking=true) }}
+    {% if not playback_document %}{{ stylesheet('/static/styles.css?v=2.7.11&revision=5') }}{% endif %}
     {% block head %}{% endblock %}
-    {{ stylesheet('/static/liquid-glass.css?v=14', blocking=true) }}
-    {{ stylesheet('/static/archive-ui.css?v=33') }}
+    {% if not playback_document %}
+    {{ stylesheet('/static/liquid-glass.css?v=14') }}
+    {{ stylesheet('/static/archive-ui.css?v=34') }}
     {{ stylesheet('/static/motion.css?v=3') }}
     {{ stylesheet('/static/scrolling-covers.css?v=1') }}
+    {% endif %}
   </head>
   <body
     class="{% block body_class %}{% endblock %}"
@@ -27,7 +29,7 @@
     data-intranet-redirect-port="{{ settings.intranet_redirect_port if settings else '' }}"
     data-intranet-redirect-protocol="{{ settings.intranet_redirect_protocol if settings else 'http' }}"
   >
-    <div class="ambient-background" aria-hidden="true"></div>
+    {% if not playback_document %}<div class="ambient-background" aria-hidden="true"></div>{% endif %}
     {% block chrome %}
       <header class="topbar">
         <a class="brand" href="/">{{ settings.site_title if settings else "视频归档" }}</a>
@@ -48,15 +50,21 @@
     </main>
     {% block overlays %}{% endblock %}
     <script type="application/x-vbr-script" data-page-script src="/static/intranet.js?v=2.6.9&amp;revision=3"></script>
+    <script type="application/x-vbr-script" data-page-script src="/static/video-actions.js?v=1&amp;revision=3"></script>
+    {% if not playback_document %}
     <script type="application/x-vbr-script" data-page-script src="/static/inline-player.js?v=9"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/video-actions.js?v=1&amp;revision=2"></script>
     <script type="application/x-vbr-script" data-page-script src="/static/library-scan.js?v=4"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/scrolling-covers.js?v=3"></script>
+    <script type="application/x-vbr-script" data-page-script src="/static/scrolling-covers.js?v=4"></script>
+    {% endif %}
     {% block scripts %}{% endblock %}
-    <script type="application/x-vbr-script" data-page-script src="/static/archive-ui.js?v=6"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/liquid-glass.js?v=11"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/motion.js?v=5"></script>
-    <script type="application/x-vbr-script" data-page-script src="/static/navigation.js?v=5"></script>
+    {% if not playback_document or embed %}
+    <script type="application/x-vbr-script" data-page-script src="/static/archive-ui.js?v=7"></script>
+    {% endif %}
+    {% if not playback_document %}
+    <script type="application/x-vbr-script" data-page-script src="/static/liquid-glass.js?v=12"></script>
+    <script type="application/x-vbr-script" data-page-script src="/static/motion.js?v=6"></script>
+    {% endif %}
+    <script type="application/x-vbr-script" data-page-script src="/static/navigation.js?v=6"></script>
   </body>
 </html>
 {% endif %}

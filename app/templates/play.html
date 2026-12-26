@@ -1,17 +1,25 @@
 {% extends "base.html" %}
-{% block title %}播放 {{ video.name }} - {{ settings.site_title }}{% endblock %}
+{% from "_icons.html" import icon %}
+{% from "_assets.html" import stylesheet %}
+{% macro download_options(video) %}
+  {% for quality, label, hint in [('original', '原画', '原始文件'), ('ultra', '超清', '原分辨率 · 8 Mbps'), ('low', '高清', '最高 1080P · 3 Mbps'), ('high', '流畅', '最高 720P · 1 Mbps')] %}
+    <a href="/video/{{ video.id }}/download?quality={{ quality }}" download target="video-download-frame" data-download-quality="{{ quality }}"><span>{{ label }}</span><small>{{ hint }}</small></a>
+  {% endfor %}
+  <p class="download-menu-hint">转码画质需先准备完整视频，完成后开始下载。</p>
+{% endmacro %}
+{% block title %}{{ '完全随机' if random_start is not none else '播放' }} {{ video.name }} - {{ settings.site_title }}{% endblock %}
 {% block body_class %}player-page {% if embed %}player-page--embed{% endif %}{% endblock %}
 {% block chrome %}{% endblock %}
+{% block head %}{{ stylesheet('/static/player-ui.css?v=1', blocking=true) }}{% endblock %}
 {% block content %}
-  {% from "_icons.html" import icon %}
   {% set default_quality = settings.default_panorama_quality if video.type == "panorama" else settings.default_flat_quality %}
-  <section class="player-shell {% if embed %}player-shell--embed{% endif %}" data-video-type="{{ video.type }}" data-video-id="{{ video.id }}" data-video-bit-depth="{{ video.bit_depth or (10 if video.is_10bit else 8) }}" data-duration="{{ video.duration_seconds or 0 }}" data-default-volume="{{ settings.default_volume_percent / 100 }}" data-default-quality="{{ default_quality }}" data-embed="{{ '1' if embed else '0' }}" data-return-url="{{ return_url }}" style="--video-aspect-ratio: {{ (video.width / video.height) if video.width and video.height else 1.7777777778 }}">
+  <section class="player-shell {% if embed %}player-shell--embed{% endif %}" {% if random_start is not none %}data-random-start="{{ random_start }}" {% endif %}data-video-type="{{ video.type }}" data-video-id="{{ video.id }}" data-exclude-random="{{ 1 if video.exclude_random else 0 }}" data-exclude-memories="{{ 1 if video.exclude_memories else 0 }}" data-video-bit-depth="{{ video.bit_depth or (10 if video.is_10bit else 8) }}" data-duration="{{ video.duration_seconds or 0 }}" data-default-volume="{{ settings.default_volume_percent / 100 }}" data-default-quality="{{ default_quality }}" data-embed="{{ '1' if embed else '0' }}" data-return-url="{{ return_url }}" style="--video-aspect-ratio: {{ (video.width / video.height) if video.width and video.height else 1.7777777778 }}">
     <header class="player-toolbar {% if embed %}player-toolbar--embed{% endif %}">
       {% if not embed %}
-      <button class="player-back-button" type="button" data-player-close aria-label="返回视频列表" title="返回视频列表">{{ icon('back') }}</button>
+      <button class="player-back-button" type="button" data-player-close aria-label="返回上一页" title="返回上一页">{{ icon('back') }}</button>
       <div class="player-heading">
         <h1 title="{{ video.name }}">{{ video.name }}</h1>
-        {% include "_player_metadata.html" %}
+        {% if random_start is not none %}<span class="random-mode">{{ icon('shuffle') }}完全随机</span>{% else %}{% include "_player_metadata.html" %}{% endif %}
       </div>
       {% endif %}
       {% if embed %}<div hidden data-embed-metadata>{% include "_player_metadata.html" %}</div>{% endif %}
@@ -25,29 +33,35 @@
             <button type="button" data-quality-option="high">流畅</button>
           </div>
         </details>
+        {% if embed %}
         <details class="quality-menu download-menu" data-download-menu>
-          <summary class="nav-button secondary">{{ icon('download') }}<span>下载</span></summary>
+          <summary class="nav-button secondary" aria-label="下载" title="下载">{{ icon('download') }}<span>下载</span></summary>
           <div class="quality-menu-panel download-menu-panel">
             <p class="download-menu-caption">下载画质</p>
-            {% for quality, label, hint in [('original', '原画', '原始文件'), ('ultra', '超清', '原分辨率 · 8 Mbps'), ('low', '高清', '最高 1080P · 3 Mbps'), ('high', '流畅', '最高 720P · 1 Mbps')] %}
-            <a href="/video/{{ video.id }}/download?quality={{ quality }}" download target="video-download-frame" data-download-quality="{{ quality }}"><span>{{ label }}</span><small>{{ hint }}</small></a>
-            {% endfor %}
-            <p class="download-menu-hint">转码画质需先准备完整视频，完成后开始下载。</p>
+            {{ download_options(video) }}
           </div>
         </details>
-        {% if not embed %}
+        {% else %}
         <button class="nav-button secondary favorite-toggle {% if video.favorite %}active{% endif %}" type="button" data-favorite-toggle data-favorite-state="{{ 1 if video.favorite else 0 }}" aria-pressed="{{ 'true' if video.favorite else 'false' }}" aria-label="{{ '取消收藏' if video.favorite else '收藏视频' }}">
           {{ icon('sparkle') }}<span data-favorite-label>{{ '已收藏' if video.favorite else '收藏' }}</span>
         </button>
         <details class="quality-menu player-settings-menu" data-player-settings-menu>
-          <summary class="nav-button secondary" aria-label="设置">{{ icon('settings') }}<span>设置</span></summary>
+          <summary class="nav-button secondary" aria-label="更多视频操作" title="更多视频操作">{{ icon('more') }}</summary>
           <div class="quality-menu-panel player-settings-panel">
-            <dl>
-              <div><dt>文件名</dt><dd>{{ video.name }}</dd></div>
-              {% if settings.show_date %}<div><dt>文件修改日期</dt><dd>{{ video.mtime|date }}</dd></div>{% endif %}
-              <div><dt>所属目录</dt><dd>{{ video.folder or '根目录' }}</dd></div>
-            </dl>
-            <a class="player-detail-settings" href="/video/{{ video.id }}?{{ {'return': request.url.path ~ ('?' ~ request.url.query if request.url.query else '')}|urlencode }}">{{ icon('settings') }}<span>视频详细设置</span></a>
+            <div class="file-summary">
+              <strong>{{ video.name }}</strong>
+              {% with full_details=true %}{% include "_player_metadata.html" %}{% endwith %}
+              <span>{{ icon('folder') }}{{ video.folder if video.folder and video.folder != '/' else '根目录' }}</span>
+            </div>
+            <details class="file-download" data-download-menu>
+              <summary class="file-action">{{ icon('download') }}<span>下载</span></summary>
+              <div class="download-menu-panel">
+                {{ download_options(video) }}
+              </div>
+            </details>
+            {% set player_return = '/video/' ~ video.id ~ '/play' ~ ('?return=' ~ (return_url|urlencode) if return_url else '') %}
+            <a class="player-detail-settings" href="/video/{{ video.id }}?return={{ player_return|urlencode }}">{{ icon('settings') }}<span>视频详细设置</span></a>
+            <button type="button" data-player-random hidden>{{ icon('shuffle') }}<span>{{ '恢复参与随机视频' if video.exclude_random else '从随机视频中排除' }}</span></button>
           </div>
         </details>
         {% endif %}
@@ -58,7 +72,7 @@
     <iframe name="video-download-frame" title="视频下载" data-download-frame hidden></iframe>
     <div class="player-viewport">
       <div class="player-stage {% if video.type == 'panorama' %}is-panorama{% endif %}">
-        {% if video.thumb_status == "ready" %}
+        {% if video.thumb_status == "ready" and random_start is none %}
           <img class="player-poster" src="/thumb/{{ video.id }}.webp?r={{ video.thumb_revision }}" alt="{{ video.name }}" data-player-poster>
         {% else %}
           <div class="player-poster player-poster--empty" role="img" aria-label="{{ video.name }}" data-player-poster></div>
@@ -71,31 +85,37 @@
         {% endif %}
         <button class="player-center-action" type="button" data-player-center-action aria-label="播放"><span class="flat-play-glyph" aria-hidden="true"></span></button>
         <div class="player-feedback" data-player-feedback role="status" aria-live="polite"></div>
-        <div class="transcode-overlay" data-transcode-overlay hidden>正在切换转码中...</div>
+        <div class="transcode-overlay" data-transcode-overlay hidden>正在准备播放…</div>
       </div>
     </div>
+    <div class="player-edge-progress" aria-hidden="true"><span data-edge-progress></span></div>
     <div class="player-controls">
-      <div class="flat-player-bar{% if video.type == 'panorama' %} progress-strip{% endif %}" data-flat-controls>
+      <div class="flat-player-bar" data-flat-controls>
+        <span class="player-time" data-time-value>00:00 / 00:00</span>
         <div class="player-seek-track" data-seek-track>
           <span class="player-seek-buffer" aria-hidden="true"></span><span class="player-seek-played" aria-hidden="true"></span>
-          <input class="flat-player-progress" type="range" min="0" max="1000" value="0" aria-label="播放进度" data-seek-control>
+          <input class="flat-player-progress" type="range" min="0" max="10000" value="0" aria-label="播放进度" data-seek-control>
         </div>
         <div class="flat-player-controls">
-          <div class="player-time-group">
-            <span class="player-time" data-time-value>00:00 / 00:00</span>
-            <button class="playback-settings-toggle" type="button" data-playback-toggle aria-expanded="false" aria-controls="playback-settings"><span>{{ icon('settings') }}播放调节</span><span class="settings-chevron" aria-hidden="true"></span></button>
+          <div class="player-quick-actions">
+            <button class="playback-settings-toggle" type="button" data-playback-toggle aria-label="播放调节" title="播放调节" aria-expanded="false" aria-controls="playback-settings">{{ icon('settings') }}<span>播放调节</span></button>
+            <div class="flat-volume-group">
+              <button class="flat-control-button" type="button" data-mute-toggle aria-label="静音" title="静音" aria-pressed="false">{{ icon('volume') }}</button>
+              <span class="volume-ramp" data-volume-ramp><input class="flat-volume-slider" type="range" min="0" max="150" value="{{ settings.default_volume_percent }}" aria-label="音量" aria-description="音量范围 0 至 150%，超过 100% 增强音量" data-volume-control></span>
+              <output class="control-value volume-value" data-volume-value>{{ settings.default_volume_percent }}%</output>
+            </div>
           </div>
           <div class="player-transport">
             <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="-{{ settings.backward_seek_seconds }}" aria-label="后退{{ settings.backward_seek_seconds }}秒" title="后退{{ settings.backward_seek_seconds }}秒">{{ icon('rewind', settings.backward_seek_seconds) }}</button>
             <button class="flat-control-button flat-control-button--icon player-play-button" type="button" data-flat-play aria-label="播放" title="播放"><span class="flat-play-glyph" aria-hidden="true"></span></button>
             <button class="flat-control-button flat-control-button--icon flat-control-button--seek" type="button" data-seek-step="{{ settings.forward_seek_seconds }}" aria-label="前进{{ settings.forward_seek_seconds }}秒" title="前进{{ settings.forward_seek_seconds }}秒">{{ icon('forward', settings.forward_seek_seconds) }}</button>
           </div>
-          <div class="flat-volume-group">
-            <button class="flat-control-button flat-control-button--icon" type="button" data-mute-toggle aria-label="静音" title="静音" aria-pressed="false">{{ icon('volume') }}</button>
-            <span class="volume-ramp" data-volume-ramp><input class="flat-volume-slider" type="range" min="0" max="150" value="{{ settings.default_volume_percent }}" aria-label="音量" aria-description="音量范围 0 至 150%，超过 100% 增强音量" data-volume-control></span>
-            <output class="volume-value" data-volume-value>{{ settings.default_volume_percent }}%</output>
+          <div class="player-view-actions">
+            {% if random_start is not none %}
+            <a class="random-next" href="/random?exclude={{ video.id }}&amp;return={{ return_url|urlencode }}" data-random-next title="换一个（Tab） · 上一个（~）" aria-keyshortcuts="Tab" aria-label="随机换一个">{{ icon('shuffle') }}<span>换一个</span></a>
+            {% endif %}
+            <button class="flat-control-button" type="button" data-fullscreen-toggle aria-label="全屏" aria-pressed="false" title="全屏">{{ icon('fullscreen') }}</button>
           </div>
-          <button class="flat-control-button flat-control-button--icon" type="button" data-fullscreen-toggle aria-label="全屏" aria-pressed="false" title="全屏">{{ icon('fullscreen') }}</button>
         </div>
       </div>
       <details class="playback-settings player-disclosure" id="playback-settings" data-playback-settings>
@@ -125,13 +145,15 @@
             <input type="checkbox" role="switch" data-loop-toggle checked>
             <span>循环播放</span>
           </label>
+          {% if video.type == "panorama" %}<p class="player-gesture-hint" data-panorama-hint>拖动调整视角，双指捏合缩放，双指横滑快进或快退。</p>{% endif %}
+          {% if random_start is not none %}<p class="player-gesture-hint">Tab 换一个 · ~ 回到上一个</p>{% endif %}
+          <p class="player-gesture-hint touch-hint">轻点画面显示或隐藏控制栏，双击暂停或继续。</p>
         </div>
       </details>
-      {% if video.type == "panorama" %}<p class="player-gesture-hint">拖动画面调整视角 · 双指捏合缩放 · 双指同向左右滑动快进快退</p>{% endif %}
     </div>
   </section>
 {% endblock %}
 {% block scripts %}
-  <script type="application/x-vbr-script" data-page-script src="/static/vendor/hls.min.js"></script>
-  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.11&amp;revision=23"></script>
+  <script type="application/x-vbr-script" data-page-script data-module="1" src="/static/player.js?v=2.7.22"></script>
+  <script type="application/x-vbr-script" data-page-script src="/static/player-ui.js?v=1"></script>
 {% endblock %}
